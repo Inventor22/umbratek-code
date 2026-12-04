@@ -789,7 +789,8 @@ def scenario_stop_unconfirmed():
         wait_for(lambda s: s.get("live"))
         api("/api/enable", rig.token)
         wait_for(lambda s: s["enabled"] and s["state"] in (0, 2))
-        jog(rig, "joint", 5, 1, step=5.0, speed=5.0)
+        # Long enough to stay moving past stop_arm's timeout, so an ignored stop doesn't finish naturally to state 2.
+        jog(rig, "joint", 5, 1, step=15.0, speed=2.0)
         time.sleep(0.2)
         r = api("/api/stop", rig.token)
         s = status()

@@ -1,11 +1,14 @@
 """Regression fixtures from the capture of 2026-10-21 (data/captures/2026-10-21): what the real arm measured, checked
 against our model and tools. Standard library only. Usage: python tests/capture_tests.py"""
+import importlib.util
 import json
 import math
 import os
 import struct
 import subprocess
 import sys
+from contextlib import redirect_stdout
+import io
 
 from simrig import CAPTURE_DIR, ROOT, SCRIPTS, TOOLS, log_path
 
@@ -125,6 +128,82 @@ def main():
           f"inside the runner's arrival tolerance ({executor.ARRIVAL_MM} mm, {executor.ARRIVAL_TURN_DEG} deg) with room "
           "to spare", len(errors) == 24 and worst_mm < executor.ARRIVAL_MM / 1.5 and worst_deg < executor.ARRIVAL_TURN_DEG / 1.5,
           (len(errors), worst_mm, worst_deg))
+
+    print("== Stage 4a/4b compatibility in tools/capture/capture.py and settings_probe.py")
+
+    def load_tool(name, filename):
+        spec = importlib.util.spec_from_file_location(name, os.path.join(TOOLS, "capture", filename))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    cap = load_tool("capture_tool", "capture.py")
+
+    def try_capture_enable(status_dict):
+        posts = []
+
+        class FakePanel:
+            def __init__(self):
+                self.latest = dict(status_dict)
+
+            def poll(self):
+                pass
+
+            def post(self, path, body):
+                posts.append((path, body))
+                return {"ok": False, "message": "stopped for test"}
+
+        orig_panel, orig_sleep, orig_out = cap.Panel, cap.time.sleep, cap.OUT
+        cap.Panel, cap.time.sleep, cap.OUT = FakePanel, (lambda _: None), log_path("capture_go_unit")
+        try:
+            with redirect_stdout(io.StringIO()):
+                try:
+                    cap.go()
+                except SystemExit as e:
+                    return posts, str(e)
+        finally:
+            cap.Panel, cap.time.sleep, cap.OUT = orig_panel, orig_sleep, orig_out
+        return posts, ""
+
+    for state, label in ((2, "Stage 4a/4b idle-inhibited (state=2)"), (4, "stock stopped (state=4)")):
+        posts, msg = try_capture_enable({"live": True, "enabled": False, "state": state, "err": 0, "queued": 0})
+        check(f"capture.go enables disarmed arm in {label}",
+              posts == [("/api/enable", {})] and "enable refused" in msg, (posts, msg))
+    for bad_status, label in (
+        ({"live": True, "enabled": False, "state": 1, "err": 0, "queued": 0}, "state=1 (moving)"),
+        ({"live": True, "enabled": False, "state": 2, "err": 1, "queued": 0}, "err=1"),
+        ({"live": True, "enabled": False, "state": 2, "err": 0, "queued": 1}, "queued=1"),
+    ):
+        posts, msg = try_capture_enable(bad_status)
+        check(f"capture.go refuses auto-enable when {label}",
+              posts == [] and "isn't ready and idle" in msg, (posts, msg))
+
+    probe_mod = load_tool("settings_probe_tool", "settings_probe.py")
+
+    class FakeProbeArm:
+        def __init__(self, text_ret, byte_ret, float_ret):
+            self.text_ret, self.byte_ret, self.float_ret = text_ret, byte_ret, float_ret
+
+        def get_utrc_int8n_now(self, line, sid, reg, count):
+            return self.text_ret, list(b"s4b-servo\x00\x00\x00")
+
+        def get_utrc_int8_now(self, line, sid, reg):
+            return self.byte_ret, 1
+
+        def get_utrc_float_now(self, line, sid, reg):
+            return self.float_ret, 12.5
+
+    ok_regs = probe_mod.read_servo(FakeProbeArm(0, 0, 0), 1)
+    check("settings_probe.read_servo decodes ret == 0 across text/byte/float registers",
+          ok_regs["UUID"] == "s4b-servo" and ok_regs["MOTION_ENABLE"] == 1 and ok_regs["TAU_CURRENT"] == 12.5, ok_regs)
+    warn_regs = probe_mod.read_servo(FakeProbeArm(-4, -4, -4), 1)
+    check("settings_probe.read_servo accepts warning flag ret == -4 (OK_CODES)",
+          warn_regs["UUID"] == "s4b-servo" and warn_regs["MOTION_ENABLE"] == 1 and warn_regs["TAU_CURRENT"] == 12.5,
+          warn_regs)
+    refused_regs = probe_mod.read_servo(FakeProbeArm(-5, -6, -5), 1)
+    check("settings_probe.read_servo still rejects Stage 4a/4b refusals (-5, -6)",
+          refused_regs["UUID"] == "ret -5" and refused_regs["MOTION_ENABLE"] == "ret -6"
+          and refused_regs["TAU_CURRENT"] == "ret -5", refused_regs)
 
     failed = [n for n, ok in results if not ok]
     print(f"\n{len(results) - len(failed)}/{len(results)} passed")

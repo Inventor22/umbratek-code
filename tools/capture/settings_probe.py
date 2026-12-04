@@ -14,13 +14,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(REPO, "scripts"))
 import arm as armcli  # noqa: E402
 
-_parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-_parser.add_argument("--ip", default="192.168.2.1")
-_parser.add_argument("--dir", default=os.path.join(REPO, "data", "captures", time.strftime("%Y-%m-%d")))
-_args = _parser.parse_args()
-IP = _args.ip
-OUT = _args.dir
-os.makedirs(OUT, exist_ok=True)
 LINE = 92  # the joint servos' RS485 line, through the controller
 ARM_GETTERS = ("get_uuid", "get_sw_version", "get_hw_version", "get_motion_mode", "get_motion_enable",
                "get_brake_enable", "get_error_code", "get_servo_msg", "get_joint_maxacc", "get_joint_jerk",
@@ -54,43 +47,58 @@ def text(value):
         return plain(value)
 
 
-a = armcli.open_arm(IP)
-result = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "arm": {}, "servos": {}}
-try:
-    for name in ARM_GETTERS:
-        getter = getattr(a, name, None)
-        if getter is None:
-            result["arm"][name] = "not in this SDK"
-            continue
-        try:
-            out = getter()
-        except Exception as e:  # recorded, not fatal
-            out = f"error: {e!r}"
-        result["arm"][name] = plain(out)
-        print(f"{name}: {result['arm'][name]}")
-    for sid in range(1, 7):
-        regs, started = {}, time.monotonic()
-        for name, reg in TEXT:
-            ret, value = a.get_utrc_int8n_now(LINE, sid, reg, 12)
-            regs[name] = text(value) if ret == 0 else f"ret {ret}"
-        for name, reg in BYTES:
-            ret, value = a.get_utrc_int8_now(LINE, sid, reg)
-            regs[name] = plain(value) if ret == 0 else f"ret {ret}"
-        for name, reg in FLOATS:
-            ret, value = a.get_utrc_float_now(LINE, sid, reg)
-            regs[name] = plain(value) if ret == 0 else f"ret {ret}"
-        regs["readSeconds"] = round(time.monotonic() - started, 2)
-        result["servos"][str(sid)] = regs
-        print(f"servo {sid}: {json.dumps(regs)}")
-        if sid == 1 and all(isinstance(v, str) and v.startswith("ret") for k, v in regs.items() if k != "readSeconds"):
-            print("servo 1 doesn't answer; stopping.")
-            break
-finally:
-    with open(os.path.join(OUT, "settings.json"), "w") as f:
-        json.dump(result, f, indent=1)
+def read_servo(a, sid):
+    regs, started = {}, time.monotonic()
+    for name, reg in TEXT:
+        ret, value = a.get_utrc_int8n_now(LINE, sid, reg, 12)
+        regs[name] = text(value) if ret in armcli.OK_CODES else f"ret {ret}"
+    for name, reg in BYTES:
+        ret, value = a.get_utrc_int8_now(LINE, sid, reg)
+        regs[name] = plain(value) if ret in armcli.OK_CODES else f"ret {ret}"
+    for name, reg in FLOATS:
+        ret, value = a.get_utrc_float_now(LINE, sid, reg)
+        regs[name] = plain(value) if ret in armcli.OK_CODES else f"ret {ret}"
+    regs["readSeconds"] = round(time.monotonic() - started, 2)
+    return regs
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--ip", default="192.168.2.1")
+    parser.add_argument("--dir", default=os.path.join(REPO, "data", "captures", time.strftime("%Y-%m-%d")))
+    args = parser.parse_args(argv)
+    os.makedirs(args.dir, exist_ok=True)
+    a = armcli.open_arm(args.ip)
+    result = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "arm": {}, "servos": {}}
     try:
-        a.socket_fp.close()
-    except Exception as e:  # the process exits anyway
-        print(f"close: {e!r}")
-    sys.stdout.flush()
-    os._exit(0)  # the SDK's receive thread would keep the process alive
+        for name in ARM_GETTERS:
+            getter = getattr(a, name, None)
+            if getter is None:
+                result["arm"][name] = "not in this SDK"
+                continue
+            try:
+                out = getter()
+            except Exception as e:  # recorded, not fatal
+                out = f"error: {e!r}"
+            result["arm"][name] = plain(out)
+            print(f"{name}: {result['arm'][name]}")
+        for sid in range(1, 7):
+            regs = read_servo(a, sid)
+            result["servos"][str(sid)] = regs
+            print(f"servo {sid}: {json.dumps(regs)}")
+            if sid == 1 and all(isinstance(v, str) and v.startswith("ret") for k, v in regs.items() if k != "readSeconds"):
+                print("servo 1 doesn't answer; stopping.")
+                break
+    finally:
+        with open(os.path.join(args.dir, "settings.json"), "w") as f:
+            json.dump(result, f, indent=1)
+        try:
+            a.socket_fp.close()
+        except Exception as e:  # the process exits anyway
+            print(f"close: {e!r}")
+        sys.stdout.flush()
+        os._exit(0)  # the SDK's receive thread would keep the process alive
+
+
+if __name__ == "__main__":
+    main()

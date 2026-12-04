@@ -98,8 +98,10 @@ def clean(text):
 
 
 def version_text(raw):
-    """Versions are two 10-character fields, e.g. '739c89bb82' and '2021-12-18'."""
-    return " / ".join(p for p in (clean(raw[:10]), clean(raw[10:20])) if p)
+    """Stock versions are two 10-character fields (e.g. '739c89bb82' and '2021-12-18'); Stage 4+ releases use one string."""
+    if len(raw) >= 14 and raw[10:14].isascii() and raw[10:14].isdigit():
+        return " / ".join(p for p in (clean(raw[:10]), clean(raw[10:20])) if p)
+    return clean(raw)
 
 
 def deg_list(radians):
@@ -152,11 +154,14 @@ def utrc_request(sock, rw, cmd, payload=b"", timeout=2.0):
 def _stop_once(ip):
     try:
         with socket.create_connection((ip, CMD_PORT), timeout=1.0) as sock:
-            utrc_request(sock, 1, REG_MOTION_STATUS, b"\x04", timeout=1.0)
+            _, ack = utrc_request(sock, 1, REG_MOTION_STATUS, b"\x04", timeout=1.0)
+            if ack:
+                time.sleep(0.2)
+                return False
             for _ in range(10):
                 _, state = utrc_request(sock, 0, REG_MOTION_STATUS, timeout=1.0)
                 _, queued = utrc_request(sock, 0, REG_CMD_NUM, timeout=1.0)
-                if state[:1] == b"\x04" and queued == bytes(4):
+                if state in (b"\x02", b"\x04") and queued == bytes(4):
                     return True
                 time.sleep(0.1)
     except (OSError, ValueError):
@@ -180,7 +185,7 @@ def _stop_via(arm, deadline, lock_wait_s):
         while time.monotonic() < deadline:
             ret, state = arm.get_motion_status()
             ret_q, queued = arm.get_cmd_num()
-            if ret in OK_CODES and ret_q in OK_CODES and state == 4 and queued == 0:
+            if ret in OK_CODES and ret_q in OK_CODES and state in (2, 4) and queued == 0:
                 return True
             time.sleep(0.05)
     except Exception:
@@ -671,7 +676,14 @@ def confirm(args):
 def prepare_for_motion(arm, axis, reset=True):
     """Umbratek's documented sequence (reset errors, position mode, enable, ready), then verify it took. With `reset`
     False (an Enable the server runs on its own), errors aren't reset: one present stops it here."""
-    steps = [("reset errors", arm.reset_err)] if reset else []
+    need_reset = False
+    if reset:
+        ret_e, codes = arm.get_error_code()
+        ret_m, enabled = arm.get_motion_enable()
+        err_code = codes[0] if ret_e in OK_CODES else 1
+        all_enabled = ret_m in OK_CODES and (enabled & full_mask(axis) == full_mask(axis))
+        need_reset = err_code != 0 or not all_enabled
+    steps = [("reset errors", arm.reset_err)] if need_reset else []
     steps += [("select position-control mode", lambda: arm.set_motion_mode(0)),
               ("enable all joints", lambda: arm.set_motion_enable(8, 1)),
               ("set the arm to ready", lambda: arm.set_motion_status(0))]
@@ -686,7 +698,7 @@ def prepare_for_motion(arm, axis, reset=True):
         ret_s, state = arm.get_motion_status()
         if ret_e in OK_CODES and codes[0]:
             raise ArmError(f"The controller still reports error {error_text(codes[0])} after a reset; not moving. "
-                           "Check the E-stop and cables, then run `status`." if reset else
+                           "Check the E-stop and cables, then run `status`." if need_reset else
                            f"The controller reports error {error_text(codes[0])}; not moving.")
         if (ret_e in OK_CODES and ret_m in OK_CODES and ret_s in OK_CODES
                 and enabled & full_mask(axis) == full_mask(axis) and state in READY_STATES):
