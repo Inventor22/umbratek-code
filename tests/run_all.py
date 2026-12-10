@@ -58,6 +58,8 @@ SUITES = {
     "cli": ("scripts/arm.py against the simulator", "test", ["cli_tests.py"], None, 600),
     "inproc": ("arm.py interrupted mid-move, in-process", "test", ["inproc_tests.py"], None, 300),
     "panel": ("jog_server.py against the simulator", "test", ["panel_tests.py"], None, 900),
+    "freedrive": ("jog panel Stage 5/6 freedrive UI, live TEACH_SENS, mode badges and 100 Hz torque meters",
+                  "test", ["freedrive_panel_tests.py"], None, 120),
     "js": ("the panel's IK, and its collision check against the server's (Node)", "test", ["js_tests.py"], None, 600),
     "collide": ("collision geometry against dense sampling (NumPy)", "oracle", ["collide_tests.py"], None, 300),
     "oracle": ("kinematics, poses and profiles against Pinocchio and SciPy", "oracle", ["oracle_tests.py"], None, 600),
