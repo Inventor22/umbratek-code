@@ -183,10 +183,31 @@ frame = twin.render("overhead")                    # frame.rgb, .depth, .K, .T_b
 
 ### Scenes
 
-A scene file is JSON: `cell` (a cell folder, relative to the file), `obstacles` and `cameras`. It uses the cell's
+A scene file is JSON: `cell` (a cell folder, relative to the file), `obstacles`, `cameras`, and optionally `physics`
+(`"default"`, `"s8c-real-arm-v1"`, or `"s8c-real-arm-v1-no-cogging"`) and `cogging` (`true`/`false`). It uses the cell's
 conventions: millimetres, and poses as `{"xyz": [mm], "rpy": [deg]}` with R = Rz(yaw) Ry(pitch) Rx(roll), in the
 arm's base frame (z up, origin at the centre of the base's mounting face) or, with `"frame"`, in a cell frame.
 `brain/twin/scenes/example.json` is an example; its table is illustrative, not measured.
+
+### Physics profiles
+
+`default` keeps the legacy kinematic-following twin (`gravcomp="1"`, capsule-derived inertia, `armature="10"`, zero
+damping/frictionloss, and `utra_sim`'s constant `REST_TAU`), so every existing replay and test stays unchanged.
+
+`s8c-real-arm-v1` (selectable via `Scene(physics="s8c-real-arm-v1")`, `--physics s8c-real-arm-v1` on
+`python -m brain.twin serve|export|snapshot|check`, or `--physics-profile s8c-real-arm-v1` on `tools/utra_sim.py`;
+add `--no-cogging` or `cogging=False` to disable spatial cogging) syncs MuJoCo and `utra_sim` to the verified live
+Session 8c + 9b UTRA 6-1000 calibration (`utra6-1000-calibrated-v1-b2.json`):
+
+- Explicit `Model::evidence()` link `<inertial>` masses and URDF-mapped CoMs with `gravcomp="0"` and exact per-axis
+  gravity scale `alpha = [1.18, 1.135842, 1.188969, 1.001429, 1.18, 1.18]`;
+- Calibrated Coulomb `frictionloss = [9.09, 6.35, 4.79, 2.03, 2.34, 2.59]` Nm and viscous
+  `damping = [30.77, 31.96, 9.09, 5.19, 5.50, 4.59]` Nm·s/rad, plus Option B2 reflected rotor `armature` and
+  torque-limited `<motor>` actuators;
+- Optional `10x`-per-motor-rev (`N = 1000/rev`, `0.3600 deg` period) PMSM cogging ripple on the 100:1 axes (`J3..J6`)
+  for torque-mode and freedrive dynamics (`Twin.gravity_torque`, `Twin.inverse_torque`, `Twin.step_torque`).
+
+Verified by `brain/.venv/Scripts/python tests/physics_sync_tests.py`.
 
 - An **obstacle** is `{"name", "shape", "size", "pose", "frame", "fixed", "mass", "rgba", "mesh"}`. Sizes in mm: a
   box's `[x, y, z]` (full lengths), a sphere's `[radius]`, a cylinder's or capsule's `[radius, length]` along its z

@@ -28,6 +28,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
+from . import physics as twin_physics
 from . import repo
 
 # Contact classes (contype / conaffinity bits).
@@ -185,15 +186,17 @@ class CameraSpec:
 
 @dataclasses.dataclass
 class Scene:
-    """What the twin builds: the cell folder (or None), obstacles and cameras."""
+    """What the twin builds: the cell folder (or None), obstacles, cameras, and physics profile."""
     cell: str | None = None
     obstacles: list = dataclasses.field(default_factory=list)
     cameras: list = dataclasses.field(default_factory=list)
+    physics: str | twin_physics.PhysicsProfile = "default"
+    cogging: bool | None = None
 
     @classmethod
     def load(cls, path):
-        """A scene from JSON: {"cell": folder, "obstacles": [...], "cameras": [...]}; relative paths are taken from
-        the file's folder."""
+        """A scene from JSON: {"cell": folder, "obstacles": [...], "cameras": [...], "physics": "default"}; relative
+        paths are taken from the file's folder."""
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
         return cls.from_dict(data, os.path.dirname(os.path.abspath(path)))
@@ -203,16 +206,27 @@ class Scene:
         def local(p):
             return p if p is None or os.path.isabs(p) else os.path.normpath(os.path.join(folder, p))
 
-        unknown = set(data) - {"cell", "obstacles", "cameras", "about"}
+        unknown = set(data) - {"cell", "obstacles", "cameras", "about", "physics", "cogging"}
         if unknown:
             raise SceneError(f"Unknown scene keys: {', '.join(sorted(unknown))}.")
         obstacles = [Obstacle(**dict(o, mesh=local(o.get("mesh")))) for o in data.get("obstacles", [])]
         cameras = [CameraSpec(**c) for c in data.get("cameras", [])]
-        return cls(local(data.get("cell")), obstacles, cameras)
+        physics = data.get("physics", "default")
+        cogging = data.get("cogging")
+        try:
+            twin_physics.get_profile(physics, cogging=cogging)
+        except ValueError as e:
+            raise SceneError(str(e)) from None
+        return cls(local(data.get("cell")), obstacles, cameras, physics=physics, cogging=cogging)
 
     def to_dict(self):
-        return {"cell": self.cell, "obstacles": [dataclasses.asdict(o) for o in self.obstacles],
-                "cameras": [dataclasses.asdict(c) for c in self.cameras]}
+        out = {"cell": self.cell, "obstacles": [dataclasses.asdict(o) for o in self.obstacles],
+               "cameras": [dataclasses.asdict(c) for c in self.cameras]}
+        if self.physics != "default":
+            out["physics"] = self.physics.name if isinstance(self.physics, twin_physics.PhysicsProfile) else self.physics
+        if self.cogging is not None:
+            out["cogging"] = bool(self.cogging)
+        return out
 
 
 def check_name(name, what):
@@ -246,6 +260,7 @@ class Built:
     zones: dict  # name -> (centre, axes, half sizes), metres, base frame
     tool: np.ndarray  # flange <- tool point (4x4, metres)
     cell: object  # scripts/cell.py's Cell, or None
+    physics: object = twin_physics.DEFAULT_PROFILE  # PhysicsProfile used to build this model
 
 
 def _urdf_visuals(path):
@@ -287,6 +302,10 @@ def _stl_bounds(path):
 def build(scene=None):
     """The MJCF for `scene` (a Scene, or None for the arm on its cart alone)."""
     scene = scene or Scene()
+    try:
+        profile = twin_physics.get_profile(scene.physics, cogging=scene.cogging)
+    except ValueError as e:
+        raise SceneError(str(e)) from None
     utra_model = repo.spine("utra_model")
     utra_sim = repo.spine("utra_sim")
     kin = repo.spine("kinematics")
@@ -318,7 +337,11 @@ def build(scene=None):
 
     labels, seen, assets = {}, {}, {}
     root = ET.Element("mujoco", model="utra6_1000_twin")
-    ET.SubElement(root, "compiler", angle="radian", autolimits="true", inertiagrouprange=f"{GROUP_COLLISION} {GROUP_COLLISION}")
+    compiler_attrs = dict(angle="radian", autolimits="true",
+                          inertiagrouprange=f"{GROUP_COLLISION} {GROUP_COLLISION}")
+    if profile.use_explicit_inertials:
+        compiler_attrs["inertiafromgeom"] = "auto"
+    ET.SubElement(root, "compiler", **compiler_attrs)
     ET.SubElement(root, "option", timestep="0.002", integrator="implicitfast")
     width = max([c.width for c in scene.cameras] + [1280])
     height = max([c.height for c in scene.cameras] + [960])
@@ -412,11 +435,22 @@ def build(scene=None):
     labels["base_collision"] = ("base", b.label)
     parent = base
     bodies = {}
+    link_inertials = profile.link_inertials() if profile.use_explicit_inertials else None
     for k, ((joint, fixed, axis, child), limits) in enumerate(zip(arm.joints, utra_sim.JOINT_LIMITS_RAD)):
         F = matrix(fixed)
-        body = ET.SubElement(parent, "body", name=child, pos=fmt(F[:3, 3]), quat=fmt(quat(F)), gravcomp="1")
-        ET.SubElement(body, "joint", name=joint, type="hinge", axis=fmt(axis), range=fmt(limits), armature="10",
-                      damping="0")
+        gravcomp = "1" if not profile.use_explicit_inertials and profile.gravcomp == 1.0 else fmt([profile.gravcomp])
+        body = ET.SubElement(parent, "body", name=child, pos=fmt(F[:3, 3]), quat=fmt(quat(F)), gravcomp=gravcomp)
+        if link_inertials is not None:
+            mass, com, diag = link_inertials[k]
+            ET.SubElement(body, "inertial", pos=fmt(com), mass=fmt([mass]), diaginertia=fmt(diag))
+        if not profile.use_explicit_inertials:
+            ET.SubElement(body, "joint", name=joint, type="hinge", axis=fmt(axis), range=fmt(limits), armature="10",
+                          damping="0")
+        else:
+            ET.SubElement(body, "joint", name=joint, type="hinge", axis=fmt(axis), range=fmt(limits),
+                          armature=fmt([profile.armature_kg_m2[k]]),
+                          damping=fmt([profile.b_visc_nm_s_rad[k]]),
+                          frictionloss=fmt([profile.c_coul_nm[k]]))
         file, rgba = visuals[child]
         ET.SubElement(body, "geom", {"class": "visual"}, name=f"{child}_visual", type="mesh",
                       mesh=add_mesh(f"arm_{os.path.splitext(file)[0].lower()}", os.path.join(mesh_dir, file)),
@@ -523,10 +557,16 @@ def build(scene=None):
     ET.SubElement(ET.SubElement(root, "contact"), "exclude", body1="base_link", body2="link_2")
     # The base is welded to the world, and MuJoCo never filters contacts with the world as a parent: say so here.
     root.find("contact").append(ET.Element("exclude", body1="base_link", body2="link_1"))
+    if profile.use_explicit_inertials:
+        actuator = ET.SubElement(root, "actuator")
+        for k, joint in enumerate(JOINTS):
+            lim = float(profile.torque_limits_nm[k])
+            ET.SubElement(actuator, "motor", name=f"motor_{k + 1}", joint=joint, gear="1",
+                          ctrllimited="true", ctrlrange=fmt([-lim, lim]))
     ET.indent(root, "  ")
     xml = "<!-- Generated by brain/twin/model.py from the repo's sources; regenerated every run, don't edit. -->\n" + \
         ET.tostring(root, encoding="unicode")
-    return Built(xml, assets, labels, seen, cameras, obstacles, zones, tool, cell)
+    return Built(xml, assets, labels, seen, cameras, obstacles, zones, tool, cell, profile)
 
 
 def compile_model(built):

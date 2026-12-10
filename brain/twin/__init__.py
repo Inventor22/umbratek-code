@@ -13,9 +13,12 @@ if sys.platform.startswith("linux") and "MUJOCO_GL" not in os.environ and not (
         os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
     os.environ["MUJOCO_GL"] = "egl"
 
+from . import physics  # noqa: E402
 from .cameras import Frame  # noqa: E402
 from .coupling import Controller, Host  # noqa: E402
 from .model import CameraSpec, Obstacle, Scene, SceneError, build  # noqa: E402
+from .physics import PROFILES, PhysicsProfile, get_profile  # noqa: E402
 from .twin import Twin  # noqa: E402
 
-__all__ = ["CameraSpec", "Controller", "Frame", "Host", "Obstacle", "Scene", "SceneError", "Twin", "build"]
+__all__ = ["CameraSpec", "Controller", "Frame", "Host", "Obstacle", "PROFILES", "PhysicsProfile", "Scene",
+           "SceneError", "Twin", "build", "get_profile", "physics"]
