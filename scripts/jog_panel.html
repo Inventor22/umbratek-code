@@ -122,6 +122,14 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   .led[data-on="dead"] { background: var(--alarm); }
   /* The manual-motion policy, under the link line; its lamp lights amber while the hold-to-move key is held. */
   .policy .led[data-on="held"] { background: var(--amber); }
+  .mode-summary .led[data-mode="position_hold"] { background: var(--green); }
+  .mode-summary .led[data-mode="position_freedrive"],
+  .mode-summary .led[data-mode="native_torque"] { background: var(--amber); }
+  .mode-summary .led[data-mode="stopped"],
+  .mode-summary .led[data-mode="fault"] { background: var(--alarm); }
+  .mode-summary[data-mode="position_freedrive"],
+  .mode-summary[data-mode="native_torque"] { color: var(--amber); font-weight: 600; }
+  .mode-summary[data-mode="fault"] { color: var(--alarm); font-weight: 600; }
 
   .readout-window {
     grid-area: state;
@@ -201,7 +209,7 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   .desk {
     display: grid;
     grid-template-columns: minmax(400px, 1fr) minmax(0, 780px);
-    grid-template-areas: "monitor joints" "monitor tool" "monitor program" "monitor teach" "monitor cell";
+    grid-template-areas: "monitor joints" "monitor teach" "monitor tool" "monitor program" "monitor cell";
     grid-template-rows: auto auto auto auto 1fr;
     gap: 14px;
     padding: 14px 16px;
@@ -793,10 +801,52 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   .group { display: grid; gap: 8px; align-content: start; }
   .group + .group { padding-top: 14px; border-top: 1px solid var(--seam); }
   .group > .legend { margin-top: 2px; }
+  .freedrive-bank { justify-content: space-between; }
+  .mode-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    padding: 6px 11px;
+    background: var(--well);
+    border: 1px solid var(--seam);
+    border-radius: 4px;
+    box-shadow: inset 0 2px 5px rgb(0 0 0 / 0.45);
+    transition: background-color 160ms var(--ease), border-color 160ms var(--ease);
+  }
+  .mode-badge-body { display: grid; gap: 1px; line-height: 1.2; }
+  .mode-badge-title { font-size: 13px; font-weight: 700; letter-spacing: 0.03em; color: var(--ink); }
+  .mode-badge-meta { font-size: 11px; color: var(--ink-2); }
+  .mode-badge[data-mode="position_hold"] { background: #1a4a2d; border-color: #4f9c6b; }
+  .mode-badge[data-mode="position_hold"] .led { background: var(--green); }
+  .mode-badge[data-mode="position_hold"] .mode-badge-title { color: #a6efbf; }
+  .mode-badge[data-mode="position_hold"] .mode-badge-meta { color: #d3eedc; }
+  .mode-badge[data-mode="position_freedrive"] { background: #2a1f0b; border-color: #8a6420; }
+  .mode-badge[data-mode="position_freedrive"] .led { background: var(--amber); }
+  .mode-badge[data-mode="position_freedrive"] .mode-badge-title { color: #f7c368; }
+  .mode-badge[data-mode="position_freedrive"] .mode-badge-meta { color: #e8d4ad; }
+  .mode-badge[data-mode="native_torque"] { background: var(--amber); border-color: #ffd08a; }
+  .mode-badge[data-mode="native_torque"] .led { background: var(--amber-ink); }
+  .mode-badge[data-mode="native_torque"] .mode-badge-title { color: var(--amber-ink); }
+  .mode-badge[data-mode="native_torque"] .mode-badge-meta { color: #2e1e06; }
+  .mode-badge[data-mode="stopped"],
+  .mode-badge[data-mode="fault"] { background: #2b100d; border-color: #8c2f26; }
+  .mode-badge[data-mode="stopped"] .led,
+  .mode-badge[data-mode="fault"] .led { background: var(--alarm); }
+  .mode-badge[data-mode="stopped"] .mode-badge-title,
+  .mode-badge[data-mode="fault"] .mode-badge-title { color: var(--alarm); }
+  .mode-badge[data-mode="stopped"] .mode-badge-meta,
+  .mode-badge[data-mode="fault"] .mode-badge-meta { color: #f3c3bd; }
+
+  .freedrive-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 10px 14px;
+  }
   .freedrive {
     position: relative;
     overflow: hidden;
-    min-width: 170px;
+    min-width: 176px;
     padding: 8px 14px;
     align-content: center;
     gap: 2px;
@@ -806,20 +856,188 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
     inset: auto 0 0 0;
     height: 5px;
     background: var(--amber);
+    opacity: 0;
     transform: scaleX(0);
     transform-origin: left;
-    transition: transform 160ms var(--ease);
+    transition: transform 160ms var(--ease), opacity 160ms var(--ease);
   }
-  .freedrive.charging .fill { transform: scaleX(1); transition: transform 700ms linear; }
+  .freedrive.charging .fill { opacity: 1; transform: scaleX(1); transition: transform 700ms linear, opacity 0ms; }
   .freedrive .label { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 650; }
   .freedrive .sub { font-size: 11px; color: var(--ink-2); letter-spacing: 0.02em; }
   /* On: the cap stays charcoal (keys light amber only while held) with its lamp and legend lit amber, as Enable's
      on state lights its lamp green; the bridge's FREEDRIVE window carries the solid amber. */
+  .freedrive.on { border-color: #8a6420; }
   .freedrive.on .label { color: var(--amber); }
   .freedrive.on .label .led { background: var(--amber); }
 
+  /* Instant Stop key beside Freedrive: uses the stopped dark-red tint so the bridge STOP stays the one solid-red key. */
+  .freedrive-stop {
+    min-width: 152px;
+    padding: 8px 14px;
+    align-content: center;
+    gap: 2px;
+    background: linear-gradient(#3b1612, #2b100d);
+    border-color: #8c2f26;
+  }
+  .freedrive-stop:hover:not(:disabled) { background: linear-gradient(#4c1e18, #381511); border-color: var(--alarm); }
+  .freedrive-stop:active:not(:disabled),
+  .freedrive-stop.fired {
+    background: #200b09;
+    border-color: var(--alarm);
+    color: var(--alarm);
+    box-shadow: 0 0 0 #0b0c0d, inset 0 2px 4px rgb(0 0 0 / 0.45);
+    transform: translateY(2px);
+  }
+  .freedrive-stop .label { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; color: var(--alarm); }
+  .freedrive-stop .label .led { background: var(--alarm); }
+  .freedrive-stop .sub { font-size: 11px; color: #f3c3bd; letter-spacing: 0.02em; }
+
+  .teach .freedrive-controls .detent { flex: 1 1 210px; min-width: 185px; max-width: none; align-self: center; }
+  .teach .detent.refused { outline: 2px solid var(--alarm); outline-offset: 3px; border-radius: 3px; }
+  .teach .detent.sens-zero .detent-track input::-webkit-slider-thumb { opacity: 0.45; }
+  .teach .detent.sens-zero .detent-track input::-moz-range-thumb { opacity: 0.45; }
+  .detent-ends .mid { position: absolute; left: 50%; transform: translateX(-50%); }
+
+  .teach-warn {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 8px 12px;
+    background: #2b100d;
+    border: 1px solid #8c2f26;
+    border-radius: 4px;
+    box-shadow: inset 0 2px 5px rgb(0 0 0 / 0.45);
+    font-size: 13px;
+  }
+  .teach-warn-copy { display: flex; align-items: center; gap: 8px; flex: 1 1 260px; color: #f3c3bd; }
+  .teach-warn-copy .led { background: var(--alarm); }
+  .teach-warn-copy strong { color: var(--alarm); font-weight: 700; }
+
+  .torque-bank {
+    display: grid;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--seam);
+  }
+  .torque-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+  }
+  .swatch.load-cap { width: 2px; height: 11px; background: var(--alarm); border-radius: 0; }
+  .torque-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(3, auto);
+    grid-auto-flow: column;
+    gap: 8px;
+  }
+  .torque-row {
+    --tape: var(--tape-1);
+    display: grid;
+    gap: 5px;
+    padding: 7px 9px;
+    background: #1b1d20;
+    border: 1px solid var(--seam);
+    border-radius: 4px;
+  }
+  .torque-row.warn { border-color: #8a6420; }
+  .torque-row.ceiling { border-color: #8c2f26; }
+  .torque-head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+  .torque-tag {
+    padding: 1px 5px;
+    background: var(--tape);
+    color: #15161a;
+    border-radius: 2px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    flex: none;
+  }
+  .torque-name { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .torque-nums { margin-left: auto; display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+  .torque-nm { font-size: 13px; font-weight: 650; color: var(--ink); }
+  .torque-pct { font-size: 12px; font-weight: 700; color: var(--ink-2); min-width: 42px; text-align: right; }
+  .torque-cap { font-size: 11px; color: #8f8b83; }
+  .torque-row.warn .torque-nm,
+  .torque-row.warn .torque-pct { color: var(--amber); }
+  .torque-row.ceiling .torque-nm,
+  .torque-row.ceiling .torque-pct { color: var(--alarm); }
+
+  .torque-track {
+    position: relative;
+    height: 12px;
+    background: var(--well);
+    border: 1px solid var(--seam);
+    border-radius: 3px;
+    box-shadow: inset 0 1px 3px rgb(0 0 0 / 0.55);
+    overflow: hidden;
+  }
+  .torque-zone {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 70%;
+    right: 0;
+    background: rgb(255 128 115 / 0.14);
+    border-bottom: 2px solid var(--alarm);
+    pointer-events: none;
+  }
+  .torque-fill {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    transform: scaleX(0);
+    transform-origin: left;
+    background: color-mix(in srgb, var(--tape) 72%, transparent);
+    transition: transform 80ms linear, background-color 120ms var(--ease);
+  }
+  .torque-row.warn .torque-fill { background: var(--amber); }
+  .torque-row.ceiling .torque-fill { background: var(--alarm); }
+  .torque-ceiling {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 70%;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--alarm);
+    z-index: 2;
+    pointer-events: none;
+  }
+  .torque-scale {
+    position: relative;
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    line-height: 12px;
+    color: #8f8b83;
+  }
+  .torque-scale .g8 {
+    position: absolute;
+    left: 70%;
+    transform: translateX(-50%);
+    color: var(--alarm);
+    font-weight: 600;
+  }
+  .teach-record {
+    display: grid;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--seam);
+  }
+
   @media (max-width: 1240px) {
-    .desk { grid-template-columns: minmax(0, 1fr); grid-template-areas: "monitor" "joints" "tool" "program" "teach" "cell"; grid-template-rows: none; }
+    .desk { grid-template-columns: minmax(0, 1fr); grid-template-areas: "monitor" "joints" "teach" "tool" "program" "cell"; grid-template-rows: none; }
     /* Short enough that the fader readouts still land in the first screenful of an app side panel. */
     .screen { min-height: 0; height: clamp(300px, 36vh, 500px); }
   }
@@ -830,6 +1048,9 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   @media (max-width: 860px) {
     .bridge { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "ident enable stop" "state state state"; }
     .strips { grid-template-columns: repeat(3, minmax(92px, 1fr)); }
+  }
+  @media (max-width: 640px) {
+    .torque-grid { grid-template-columns: 1fr; grid-template-rows: none; grid-auto-flow: row; }
   }
   @media (max-width: 560px) {
     .run-panel { grid-template-columns: minmax(0, 1fr); }
@@ -873,6 +1094,7 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   <div class="ident">
     <h1>Jog panel</h1>
     <p class="link"><span class="led" id="linkLed"></span><span id="linkText">Connecting…</span></p>
+    <p class="link mode-summary" id="modeSummary" data-mode="offline"><span class="led" id="modeSummaryLed" data-mode="offline"></span><span id="modeSummaryText">Offline</span></p>
     <p class="link policy" id="policy" hidden><span class="led" id="holdLed" hidden></span><span id="policyText"></span></p>
   </div>
   <div class="readout-window" id="stateWindow" data-tone="idle" aria-live="polite">
@@ -1031,33 +1253,62 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   </section>
 
   <section class="section teach" aria-labelledby="teachTitle">
-    <div class="bank">
-      <h2 id="teachTitle">Teach</h2>
+    <div class="bank freedrive-bank">
+      <h2 id="teachTitle">Freedrive &amp; Teach</h2>
+      <div class="mode-badge" id="freedriveModeBadge" data-mode="offline" role="status" aria-live="polite">
+        <span class="led" id="freedriveModeLed"></span>
+        <span class="mode-badge-body">
+          <span class="mode-badge-title" id="freedriveModeLabel">Offline</span>
+          <span class="mode-badge-meta" id="freedriveModeMeta">Waiting for controller status</span>
+        </span>
+      </div>
+    </div>
+    <div class="freedrive-controls">
       <button class="key freedrive" id="freedriveKey" type="button" aria-describedby="freedriveSub">
         <span class="label"><span class="led"></span><span id="freedriveLabel">Hold for freedrive</span></span>
         <span class="sub" id="freedriveSub">Hold for 0.7 s</span>
         <span class="fill"></span>
       </button>
+      <button class="key freedrive-stop" id="freedriveStopKey" type="button" aria-label="Instant Stop (motion status 4)" aria-describedby="freedriveStopSub">
+        <span class="label"><span class="led"></span><span>Instant Stop</span></span>
+        <span class="sub" id="freedriveStopSub">0x25=4 · Space / Esc</span>
+      </button>
       <div id="sensitivityFader"></div>
     </div>
-    <div class="field-row" role="group" aria-label="Record a target where the arm is">
-      <span class="legend">Record</span>
-      <input class="field name" id="recordName" placeholder="target name" aria-label="Target name" spellcheck="false">
-      <div class="mode-keys" id="recordAs" role="group" aria-label="Record it as">
-        <button class="key latch mode-key" type="button" data-value="tool" aria-pressed="true">Tool pose</button>
-        <button class="key latch mode-key" type="button" data-value="joint" aria-pressed="false">Joints</button>
-      </div>
-      <label><span class="legend">In</span><select class="field" id="recordFrame" aria-label="Frame"></select></label>
-      <button class="key small" id="recordKey" type="button">Record here</button>
+    <div class="teach-warn" id="teachSensWarn" role="alert" hidden>
+      <span class="teach-warn-copy"><span class="led"></span><span><strong>TEACH_SENS is 0% — freedrive is disabled on the controller.</strong> Set 80–115% to enable freedrive.</span></span>
+      <button class="key small" id="teachSensEnableKey" type="button">Set 100%</button>
     </div>
-    <div class="field-row" role="group" aria-label="Also add a move to the new target in the program">
-      <span class="legend">Then add</span>
-      <div class="mode-keys" id="recordAdd" role="group" aria-label="Add a move to it in the program">
-        <button class="key latch mode-key" type="button" data-value="none" aria-pressed="true">No move</button>
-        <button class="key latch mode-key" type="button" data-value="line" aria-pressed="false">Straight move</button>
-        <button class="key latch mode-key" type="button" data-value="joint" aria-pressed="false">Joint move</button>
+    <div class="torque-bank" aria-labelledby="torqueBankTitle">
+      <div class="torque-header">
+        <p class="legend" id="torqueBankTitle">Joint load · torque</p>
+        <p class="meter-key">
+          <span class="item"><span class="swatch load-cap"></span>70% Guard 8 ceiling</span>
+          <span class="item" id="torqueRate">—</span>
+        </p>
       </div>
-      <span class="cue" id="recordIntoText">to it in the program, after the selected step</span>
+      <div class="torque-grid" id="torqueMeters"></div>
+    </div>
+    <div class="teach-record">
+      <div class="field-row" role="group" aria-label="Record a target where the arm is">
+        <span class="legend">Record</span>
+        <input class="field name" id="recordName" placeholder="target name" aria-label="Target name" spellcheck="false">
+        <div class="mode-keys" id="recordAs" role="group" aria-label="Record it as">
+          <button class="key latch mode-key" type="button" data-value="tool" aria-pressed="true">Tool pose</button>
+          <button class="key latch mode-key" type="button" data-value="joint" aria-pressed="false">Joints</button>
+        </div>
+        <label><span class="legend">In</span><select class="field" id="recordFrame" aria-label="Frame"></select></label>
+        <button class="key small" id="recordKey" type="button">Record here</button>
+      </div>
+      <div class="field-row" role="group" aria-label="Also add a move to the new target in the program">
+        <span class="legend">Then add</span>
+        <div class="mode-keys" id="recordAdd" role="group" aria-label="Add a move to it in the program">
+          <button class="key latch mode-key" type="button" data-value="none" aria-pressed="true">No move</button>
+          <button class="key latch mode-key" type="button" data-value="line" aria-pressed="false">Straight move</button>
+          <button class="key latch mode-key" type="button" data-value="joint" aria-pressed="false">Joint move</button>
+        </div>
+        <span class="cue" id="recordIntoText">to it in the program, after the selected step</span>
+      </div>
     </div>
   </section>
 
@@ -2145,7 +2396,10 @@ function describe(s) {
   if (!s.enabled) return ["MOTORS OFF", "Hold Enable to switch the motors on.", "idle"];
   if (s.state === 4) return ["STOPPED", "The arm is stopped. Hold Enable to make it ready again.", "stopped"];
   if (s.state === 3) return ["PAUSED", "Press STOP to clear the paused move, then hold Enable.", "stopped"];
-  if (s.freedrive) return ["FREEDRIVE", "Guide the arm by hand. Record targets in Teach, then leave freedrive there.", "moving"];
+  if (s.freedrive) {
+    const modeLabel = s.controlMode && s.controlMode.label ? s.controlMode.label : "Position Freedrive";
+    return ["FREEDRIVE", `${modeLabel}. Guide the arm by hand, adjust TEACH_SENS live, or press Freedrive off / STOP to hold.`, "moving"];
+  }
   if (s.run && RUN_MOVING.includes(s.run.state) && s.run.mode !== "dry") {
     const what = s.run.manual ? "Moving to a target" : `Running ${s.run.program}`;
     return [s.run.manual ? "MOVING" : "RUNNING", `${what}${s.run.step ? `: ${s.run.step}` : ""}. STOP ends it.`, "moving"];
@@ -2191,8 +2445,13 @@ function render() {
   if (localStopAlarm && live && !s.stopAlarm && (s.state === 4 || !s.enabled || s.err)) localStopAlarm = false;
   const slow = live && s.age > CONFIG.freshS;  // the controller's status stream stalls now and then
   $("linkLed").dataset.on = live ? (slow ? "slow" : "live") : s || settled ? "dead" : "";
-  setText($("linkText"), live ? `Live · ${s.ip}${slow ? ` · status ${s.age.toFixed(1)} s old` : ""}`
+  const rateSuffix = live && s.reportHz ? ` · ${s.reportHz} Hz` : "";
+  setText($("linkText"), live ? `Live · ${s.ip}${rateSuffix}${slow ? ` · status ${s.age.toFixed(1)} s old` : ""}`
     : s ? `No status from ${s.ip}` : settled ? "Jog server not answering" : "Connecting…");
+  const cm = (live && s.controlMode) || {id: "offline", label: live ? "Position Hold" : "Offline"};
+  $("modeSummary").dataset.mode = cm.id;
+  $("modeSummaryLed").dataset.mode = cm.id;
+  setText($("modeSummaryText"), cm.label);
   // The manual-motion policy, set by the program that started the server (or its flags), and the hold's state.
   const manual = s && s.manual;
   $("policy").hidden = !(manual && (manual.reducedSpeed || manual.holdToMove));
@@ -2410,7 +2669,7 @@ if (CONFIG.model) {
 
 // The program, teach and cell sections (web/featureset.js) build on these.
 const jogPanel = window.jogPanel = {
-  config: CONFIG, post, say, el, setText, refuse, stage: stageJoints,
+  config: CONFIG, post, say, el, setText, refuse, stop: stopArm, stage: stageJoints,
   status: () => status, view: () => view, settings: () => settings, listeners: [],
 };
 

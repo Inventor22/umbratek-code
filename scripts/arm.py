@@ -36,6 +36,7 @@ SDK_DIR = os.path.normpath(
 
 CMD_PORT = 502  # UTRC command/response port used by UtraApiTcp
 REPORT_PORT = 30001  # 10 Hz status report (same stream as UtraReportStatus10Hz)
+REPORT_100HZ_PORT = 30002  # 100 Hz status report (report100 on Stage 4a/5/6 bridge)
 REG_MOTION_STATUS = 0x25  # register numbers from ut_sdk_python/utapi/base/arm_reg.py
 REG_CMD_NUM = 0x26
 
@@ -98,8 +99,10 @@ def clean(text):
 
 
 def version_text(raw):
-    """Versions are two 10-character fields, e.g. '739c89bb82' and '2021-12-18'."""
-    return " / ".join(p for p in (clean(raw[:10]), clean(raw[10:20])) if p)
+    """Stock versions are two 10-character fields (e.g. '739c89bb82' and '2021-12-18'); Stage 4+ releases use one string."""
+    if len(raw) >= 14 and raw[10:14].isascii() and raw[10:14].isdigit():
+        return " / ".join(p for p in (clean(raw[:10]), clean(raw[10:20])) if p)
+    return clean(raw)
 
 
 def deg_list(radians):
@@ -149,14 +152,17 @@ def utrc_request(sock, rw, cmd, payload=b"", timeout=2.0):
     return reply[2] >> 7, reply[4:-2]
 
 
-def _stop_once(ip):
+def _stop_once(ip, port=CMD_PORT):
     try:
-        with socket.create_connection((ip, CMD_PORT), timeout=1.0) as sock:
-            utrc_request(sock, 1, REG_MOTION_STATUS, b"\x04", timeout=1.0)
+        with socket.create_connection((ip, port), timeout=1.0) as sock:
+            _, ack = utrc_request(sock, 1, REG_MOTION_STATUS, b"\x04", timeout=1.0)
+            if ack:
+                time.sleep(0.2)
+                return False
             for _ in range(10):
                 _, state = utrc_request(sock, 0, REG_MOTION_STATUS, timeout=1.0)
                 _, queued = utrc_request(sock, 0, REG_CMD_NUM, timeout=1.0)
-                if state[:1] == b"\x04" and queued == bytes(4):
+                if state in (b"\x02", b"\x04") and queued == bytes(4):
                     return True
                 time.sleep(0.1)
     except (OSError, ValueError):
@@ -180,7 +186,7 @@ def _stop_via(arm, deadline, lock_wait_s):
         while time.monotonic() < deadline:
             ret, state = arm.get_motion_status()
             ret_q, queued = arm.get_cmd_num()
-            if ret in OK_CODES and ret_q in OK_CODES and state == 4 and queued == 0:
+            if ret in OK_CODES and ret_q in OK_CODES and state in (2, 4) and queued == 0:
                 return True
             time.sleep(0.05)
     except Exception:
@@ -188,7 +194,7 @@ def _stop_via(arm, deadline, lock_wait_s):
     return False
 
 
-def stop_arm(ip, arm=None, lock_wait_s=0.0):
+def stop_arm(ip, arm=None, lock_wait_s=0.0, port=CMD_PORT):
     """Stop motion and clear queued commands; True once the controller confirms both.
 
     The controller serves one command connection at a time and drops any other at once, so the stop goes over
@@ -205,7 +211,7 @@ def stop_arm(ip, arm=None, lock_wait_s=0.0):
             return True
         deadline = max(start + 2.5, time.monotonic() + 1.0)
         while time.monotonic() < deadline:
-            if _stop_once(ip):
+            if _stop_once(ip, port=port):
                 return True
         return False
     finally:
@@ -213,10 +219,10 @@ def stop_arm(ip, arm=None, lock_wait_s=0.0):
             signal.signal(signal.SIGINT, previous)
 
 
-def abort_motion(ip, arm, reason, lock_wait_s=0.0):
+def abort_motion(ip, arm, reason, lock_wait_s=0.0, port=CMD_PORT):
     """Stop the arm after a failed or interrupted move and return the error to raise."""
     print("Stopping the arm...", file=sys.stderr, flush=True)
-    if stop_arm(ip, arm, lock_wait_s):
+    if stop_arm(ip, arm, lock_wait_s, port=port):
         err = ArmError(f"{reason} Sent stop; the controller confirmed the arm is stopped.")
     else:
         err = ArmError(f"{reason} COULD NOT CONFIRM THE STOP: press the hardware E-stop now.")
@@ -224,18 +230,18 @@ def abort_motion(ip, arm, reason, lock_wait_s=0.0):
     return err
 
 
-def guarded(ip, arm, action, lock_wait_s=0.0):
+def guarded(ip, arm, action, lock_wait_s=0.0, port=CMD_PORT):
     """Run the state-changing part of a command; any failure or Ctrl+C ends with a confirmed stop."""
     try:
         return action()
     except KeyboardInterrupt:
-        raise abort_motion(ip, arm, "Interrupted.", lock_wait_s)
+        raise abort_motion(ip, arm, "Interrupted.", lock_wait_s, port=port)
     except ArmError as e:
         if e.stopped:
             raise
-        raise abort_motion(ip, arm, str(e), lock_wait_s)
+        raise abort_motion(ip, arm, str(e), lock_wait_s, port=port)
     except Exception as e:
-        raise abort_motion(ip, arm, f"Unexpected error ({e!r}).", lock_wait_s)
+        raise abort_motion(ip, arm, f"Unexpected error ({e!r}).", lock_wait_s, port=port)
 
 
 ############################################################
@@ -354,26 +360,39 @@ def cmd_find(args):
 #                    Connection helpers
 ############################################################
 
-def open_arm(ip):
+def open_arm(ip, port=CMD_PORT):
     load_sdk()
     # The SDK's connect() blocks for ~20 s when the host is absent, so check reachability first.
     try:
-        socket.create_connection((ip, CMD_PORT), timeout=3).close()
+        socket.create_connection((ip, port), timeout=3).close()
     except OSError as e:
-        raise ArmError(f"Cannot reach {ip}:{CMD_PORT} ({e}). Is the controller on and connected? "
+        raise ArmError(f"Cannot reach {ip}:{port} ({e}). Is the controller on and connected? "
                        "Try: python scripts/arm.py find")
-    from utra.utra_api_tcp import UtraApiTcp
+    if port == CMD_PORT:
+        from utra.utra_api_tcp import UtraApiTcp
+        arm = UtraApiTcp(ip)
+    else:
+        from base.arm_api_base import _ArmApiBase
+        from common.socket_tcp import SocketTcp
 
-    arm = UtraApiTcp(ip)
+        class _PortArmApi(_ArmApiBase):
+            def __init__(self, host, cmd_port):
+                self.DB_FLG = "[UbotApiTc] "
+                self.socket_fp = SocketTcp(host, cmd_port)
+                if self.socket_fp.is_error() != 0:
+                    return
+                _ArmApiBase.__init__(self, self.socket_fp)
+
+        arm = _PortArmApi(ip, port)
     if arm.socket_fp.is_error() != 0 or arm.is_err():
-        raise ArmError(f"Connected to {ip}:{CMD_PORT}, but it did not respond like a UTRA controller. It serves "
+        raise ArmError(f"Connected to {ip}:{port}, but it did not respond like a UTRA controller. It serves "
                        "one command connection at a time: if the jog panel or another script is connected, "
                        "close it first.")
     return arm
 
 
 class StatusReport:
-    """Reader for the controller's 10 Hz status stream on port 30001.
+    """Reader for the controller's status stream (10 Hz on port 30001 or 100 Hz on port 30002).
 
     Frame (little-endian): u16 frame length, u8 axis, u8 motion status, u8 motion mode,
     u32 brake mask, u32 enable mask, u8 error, u8 warning, u16 queued commands, then
@@ -382,8 +401,9 @@ class StatusReport:
 
     HEADER = struct.Struct("<HBBBIIBBH")
 
-    def __init__(self, ip, timeout=3.0):
-        self.sock = socket.create_connection((ip, REPORT_PORT), timeout=timeout)
+    def __init__(self, ip, timeout=3.0, port=REPORT_PORT):
+        self.port = port
+        self.sock = socket.create_connection((ip, port), timeout=timeout)
         self.sock.settimeout(timeout)
         self.buf = b""
 
@@ -671,7 +691,14 @@ def confirm(args):
 def prepare_for_motion(arm, axis, reset=True):
     """Umbratek's documented sequence (reset errors, position mode, enable, ready), then verify it took. With `reset`
     False (an Enable the server runs on its own), errors aren't reset: one present stops it here."""
-    steps = [("reset errors", arm.reset_err)] if reset else []
+    need_reset = False
+    if reset:
+        ret_e, codes = arm.get_error_code()
+        ret_m, enabled = arm.get_motion_enable()
+        err_code = codes[0] if ret_e in OK_CODES else 1
+        all_enabled = ret_m in OK_CODES and (enabled & full_mask(axis) == full_mask(axis))
+        need_reset = err_code != 0 or not all_enabled
+    steps = [("reset errors", arm.reset_err)] if need_reset else []
     steps += [("select position-control mode", lambda: arm.set_motion_mode(0)),
               ("enable all joints", lambda: arm.set_motion_enable(8, 1)),
               ("set the arm to ready", lambda: arm.set_motion_status(0))]
@@ -686,7 +713,7 @@ def prepare_for_motion(arm, axis, reset=True):
         ret_s, state = arm.get_motion_status()
         if ret_e in OK_CODES and codes[0]:
             raise ArmError(f"The controller still reports error {error_text(codes[0])} after a reset; not moving. "
-                           "Check the E-stop and cables, then run `status`." if reset else
+                           "Check the E-stop and cables, then run `status`." if need_reset else
                            f"The controller reports error {error_text(codes[0])}; not moving.")
         if (ret_e in OK_CODES and ret_m in OK_CODES and ret_s in OK_CODES
                 and enabled & full_mask(axis) == full_mask(axis) and state in READY_STATES):

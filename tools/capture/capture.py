@@ -269,7 +269,7 @@ def go():
     threading.Thread(target=panel.poll, daemon=True).start()
     time.sleep(0.6)
     s = panel.latest
-    if s and s.get("live") and not s.get("enabled") and s.get("state") == 4 and not s.get("err") and not s.get("queued"):
+    if s and s.get("live") and not s.get("enabled") and s.get("state") in (2, 4) and not s.get("err") and not s.get("queued"):
         print("Motors are off: switching them on through the panel's Enable.")
         reply = panel.post("/api/enable", {})
         if not reply.get("ok"):

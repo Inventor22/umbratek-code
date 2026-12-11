@@ -13,7 +13,16 @@ const RUN_ENDED = ["idle", "done", "stopped"];
 const HOLD_MS = 700;
 const CONFIRM_MS = 3000;
 const OVERRIDES = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
-const SENSITIVITIES = [90, 100, 110];  // the teach sensitivity in % (Umbratek's current SDK); see jog_server.py
+const TEACH_MIN = P.config.teachSensMin ?? 80;
+const TEACH_MAX = P.config.teachSensMax ?? 115;
+const TEACH_DEFAULT = P.config.teachSensDefault ?? 90;
+const SENSITIVITIES = Array.from({length: TEACH_MAX - TEACH_MIN + 1}, (_, i) => TEACH_MIN + i);
+const SENS_TICKS = [80, 85, 90, 95, 100, 105, 110, 115].filter((v) => v >= TEACH_MIN && v <= TEACH_MAX);
+const JOINT_NAMES = ["Base", "Shoulder", "Elbow", "Wrist 1", "Wrist 2", "Flange"];
+const TORQUE_RATED_DEFAULT = [120, 130, 85, 32, 30, 22];
+const TORQUE_CEILING_PCT = Math.round((P.config.torqueCeilingRatio ?? 0.7) * 100);
+const TORQUE_WARN_PCT = 55;
+const SENS_DEBOUNCE_MS = 140;
 
 let status = null;
 let cell = null;  // GET /api/cell's reply: the cell, its frames and targets in the base frame, and what to draw
@@ -123,7 +132,7 @@ function row(name, detail, cue, bad) {
 }
 
 // A detented fader like the panel's step and speed faders, for the speed override and the teach sensitivity.
-function fader(holder, {name, label, values, unit, value, home, onChange}) {
+function fader(holder, {name, label, values, unit, value, home, tickValues, format, onInput, onChange}) {
   holder.classList.add("detent");
   const input = el("input");
   Object.assign(input, {type: "range", id: `${holder.id}Input`, min: "0", max: String(values.length - 1), step: "1"});
@@ -133,38 +142,66 @@ function fader(holder, {name, label, values, unit, value, home, onChange}) {
   const readout = el("output", "detent-value");
   readout.setAttribute("for", input.id);
   const ticks = el("span", "detent-ticks");
-  values.forEach((v, i) => {
+  const shownTicks = tickValues || values;
+  shownTicks.forEach((v) => {
+    const idx = values.indexOf(v);
+    if (idx < 0) return;
     const tick = el("i", v === home ? "home" : "");
-    tick.style.left = `${(i / (values.length - 1)) * 100}%`;
+    tick.style.left = `${(idx / (values.length - 1)) * 100}%`;
     ticks.append(tick);
   });
   const ends = el("span", "detent-ends");
-  ends.append(el("span", "", `${values[0]}`), el("span", "", `${values[values.length - 1]}`));
+  ends.append(el("span", "", `${values[0]}${unit}`));
+  if (home !== undefined && home > values[0] && home < values[values.length - 1]) {
+    const mid = el("span", "mid", `${home}${unit}`);
+    const hi = values.indexOf(home);
+    if (hi >= 0) mid.style.left = `${(hi / (values.length - 1)) * 100}%`;
+    ends.append(mid);
+  }
+  ends.append(el("span", "", `${values[values.length - 1]}${unit}`));
   ticks.setAttribute("aria-hidden", "true");
   ends.setAttribute("aria-hidden", "true");
   const track = el("span", "detent-track");
   track.append(ticks, ends, input);
   holder.append(legend, readout, track);
+  let overrideText = null;
+  let overrideOver = false;
   const show = () => {
     const v = values[Number(input.value)];
-    setText(readout, `${v}${unit}`);
-    input.setAttribute("aria-valuetext", `${v}${unit}`);
+    const text = overrideText !== null ? overrideText : format ? format(v) : `${v}${unit}`;
+    setText(readout, text);
+    readout.classList.toggle("over", overrideOver);
+    input.setAttribute("aria-valuetext", text);
   };
   input.value = String(Math.max(0, values.indexOf(value)));
   show();
-  input.addEventListener("input", show);
+  input.addEventListener("input", () => {
+    overrideText = null;
+    overrideOver = false;
+    show();
+    if (onInput) onInput(values[Number(input.value)]);
+  });
   input.addEventListener("change", () => onChange(values[Number(input.value)]));
   return {
+    holder,
     input,
     get value() { return values[Number(input.value)]; },
+    setNotice(text, over) {
+      if (document.activeElement === input || input.matches(":active")) return;
+      overrideText = text;
+      overrideOver = Boolean(over);
+      show();
+    },
     // Follows the server, but never under the user's hand.
     set(v) {
       const i = values.indexOf(v);
       if (i < 0 || document.activeElement === input || input.matches(":active")) return;
+      overrideText = null;
+      overrideOver = false;
       if (input.value !== String(i)) {
         input.value = String(i);
-        show();
       }
+      show();
     },
   };
 }
@@ -940,19 +977,52 @@ async function refreshEvents(s) {
   }
 }
 
-// ---- Teach: freedrive and recording targets ----
-// Set before entering freedrive: the controller stops the arm when the sensitivity is written.
+// ---- Teach: freedrive, live TEACH_SENS (80..115), mode badge, instant stop, and per-joint load meters ----
+const sensGain = (v) => (1 + 0.015 * (v - 100)).toFixed(2);
+let sensDebounce = 0;
+let lastSensSent = null;
+
+async function commitTeachSens(val, key) {
+  clearTimeout(sensDebounce);
+  sensDebounce = 0;
+  lastSensSent = val;
+  const reply = await send("/api/teach-sensitivity", {sensitivity: val}, key || $("sensitivityFader"));
+  if (!reply) {
+    lastSensSent = null;
+    if (status && Number.isInteger(status.teachSensitivity)) {
+      if (status.teachSensitivity === 0) sensitivity.setNotice("0% · OFF", true);
+      else sensitivity.set(status.teachSensitivity);
+    }
+  }
+}
+
 const sensitivity = fader($("sensitivityFader"), {
-  name: "Teach sensitivity for freedrive", label: "Sensitivity", values: SENSITIVITIES, unit: "%", value: 90,
-  home: 90, onChange: () => {},
+  name: "Live TEACH_SENS for freedrive (80 to 115 percent)",
+  label: "TEACH_SENS",
+  values: SENSITIVITIES,
+  tickValues: SENS_TICKS,
+  unit: "%",
+  value: TEACH_DEFAULT,
+  home: 100,
+  format: (v) => `${v}% · ${sensGain(v)}\u00d7`,
+  onInput: (v) => {
+    clearTimeout(sensDebounce);
+    sensDebounce = setTimeout(() => {
+      if (v !== lastSensSent) commitTeachSens(v);
+    }, SENS_DEBOUNCE_MS);
+  },
+  onChange: (v) => {
+    if (v !== lastSensSent) commitTeachSens(v);
+  },
 });
 
 const freedriveKey = $("freedriveKey");
+const freedriveStopKey = $("freedriveStopKey");
 let holdTimer = 0;
 function beginFreedrive() {
   if (freedriveKey.disabled || holdTimer) return;
   if (status && status.freedrive) {
-    P.say("Leaving freedrive…", "wait");
+    P.say("Leaving freedrive (mode 0)…", "wait");
     send("/api/freedrive", {on: false}, freedriveKey);
     return;
   }
@@ -960,7 +1030,7 @@ function beginFreedrive() {
   holdTimer = setTimeout(() => {
     holdTimer = 0;
     freedriveKey.classList.remove("charging");
-    P.say("Starting freedrive…", "wait");
+    P.say("Starting freedrive (mode 2)…", "wait");
     send("/api/freedrive", {on: true, sensitivity: sensitivity.value}, freedriveKey);
   }, HOLD_MS);
 }
@@ -986,19 +1056,162 @@ freedriveKey.addEventListener("keydown", (event) => {
 });
 freedriveKey.addEventListener("keyup", (event) => { if (event.key === "Enter") endFreedriveHold(); });
 
+function fireFreedriveStop() {
+  endFreedriveHold();
+  freedriveStopKey.classList.add("fired");
+  setTimeout(() => freedriveStopKey.classList.remove("fired"), 250);
+  P.stop();
+}
+freedriveStopKey.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  fireFreedriveStop();
+});
+freedriveStopKey.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  if (!event.repeat) fireFreedriveStop();
+});
+
+$("teachSensEnableKey").addEventListener("click", (event) => {
+  const btn = event.currentTarget;
+  sensitivity.set(100);
+  commitTeachSens(100, btn);
+});
+
+// Per-joint load / torque meters (J1..J6) with rated limit and 70% Guard 8 ceiling marker.
+const axisCount = P.config.axis || 6;
+const ratedDefault = P.config.torqueRated || TORQUE_RATED_DEFAULT;
+const torqueRows = [];
+for (let i = 0; i < axisCount; i += 1) {
+  const rated = ratedDefault[i] ?? 100;
+  const item = el("div", "torque-row");
+  item.style.setProperty("--tape", `var(--tape-${i + 1})`);
+  const head = el("div", "torque-head");
+  const tag = el("span", "torque-tag", `J${i + 1}`);
+  const name = el("span", "torque-name", JOINT_NAMES[i] || `Joint ${i + 1}`);
+  const nums = el("span", "torque-nums");
+  const nm = el("output", "torque-nm", "\u2014");
+  const pct = el("span", "torque-pct", "\u2014");
+  const cap = el("span", "torque-cap", `/ ${rated} Nm`);
+  nums.append(nm, pct, cap);
+  head.append(tag, name, nums);
+  const track = el("div", "torque-track");
+  track.setAttribute("role", "meter");
+  track.setAttribute("aria-label", `Joint ${i + 1} ${JOINT_NAMES[i] || ""} torque load`);
+  track.setAttribute("aria-valuemin", "0");
+  track.setAttribute("aria-valuemax", "100");
+  track.setAttribute("aria-valuenow", "0");
+  const zone = el("span", "torque-zone");
+  const fillBar = el("span", "torque-fill");
+  const ceil = el("span", "torque-ceiling");
+  zone.style.left = `${TORQUE_CEILING_PCT}%`;
+  ceil.style.left = `${TORQUE_CEILING_PCT}%`;
+  track.append(zone, fillBar, ceil);
+  const scale = el("div", "torque-scale");
+  scale.setAttribute("aria-hidden", "true");
+  const g8 = el("span", "g8", `${TORQUE_CEILING_PCT}%`);
+  g8.style.left = `${TORQUE_CEILING_PCT}%`;
+  scale.append(el("span", "", "0%"), g8, el("span", "", "100%"));
+  item.append(head, track, scale);
+  $("torqueMeters").append(item);
+  torqueRows.push({item, nm, pct, cap, track, fillBar, rated});
+}
+
+function formatAxisMask(mask, n) {
+  if (!mask) return "";
+  const full = (1 << n) - 1;
+  if ((mask & full) === full) return `All axes (J1\u2013J${n})`;
+  const list = [];
+  for (let i = 0; i < n; i += 1) {
+    if (mask & (1 << i)) list.push(`J${i + 1}`);
+  }
+  return `Axes ${list.join(", ")}`;
+}
+
+function renderTorqueMeters(s) {
+  const live = Boolean(s && s.live && Array.isArray(s.torque));
+  const ceilingPct = Math.round(((s && s.torqueCeilingRatio) || (P.config.torqueCeilingRatio ?? 0.7)) * 100);
+  const rateText = live && s.reportHz
+    ? `${s.reportHz} Hz · port ${s.reportPort}`
+    : live ? "Live telemetry" : "\u2014";
+  setText($("torqueRate"), rateText);
+  torqueRows.forEach((tr, i) => {
+    const rated = (s && Array.isArray(s.torqueRated) && Number.isFinite(s.torqueRated[i])) ? s.torqueRated[i] : tr.rated;
+    setText(tr.cap, `/ ${rated} Nm`);
+    const tau = live && Number.isFinite(s.torque[i]) ? s.torque[i] : null;
+    if (tau === null) {
+      setText(tr.nm, "\u2014");
+      setText(tr.pct, "\u2014");
+      tr.fillBar.style.transform = "scaleX(0)";
+      tr.item.classList.remove("warn", "ceiling");
+      tr.track.setAttribute("aria-valuenow", "0");
+      tr.track.setAttribute("aria-valuetext", `J${i + 1}: no telemetry`);
+      return;
+    }
+    const pct = rated > 0 ? (Math.abs(tau) / rated) * 100 : 0;
+    const clamped = Math.min(100, Math.max(0, pct));
+    const signed = `${tau >= 0 ? "+" : "\u2212"}${Math.abs(tau).toFixed(1)} Nm`;
+    setText(tr.nm, signed);
+    setText(tr.pct, `${pct.toFixed(1)}%`);
+    tr.fillBar.style.transform = `scaleX(${(clamped / 100).toFixed(4)})`;
+    const atCeiling = pct >= ceilingPct;
+    const atWarn = !atCeiling && pct >= TORQUE_WARN_PCT;
+    tr.item.classList.toggle("ceiling", atCeiling);
+    tr.item.classList.toggle("warn", atWarn);
+    tr.track.setAttribute("aria-valuenow", pct.toFixed(1));
+    tr.track.setAttribute(
+      "aria-valuetext",
+      `J${i + 1} ${JOINT_NAMES[i] || ""}: ${signed}, ${pct.toFixed(1)}% of ${rated} Nm rated`
+      + (atCeiling ? ` (at or above ${ceilingPct}% Guard 8 ceiling)` : ""),
+    );
+  });
+}
+
 function renderTeach(s) {
   const live = Boolean(s && s.live);
   const on = Boolean(live && s.freedrive);
   const r = runOf(s);
+  const cm = (live && s.controlMode) || {id: "offline", label: "Offline", torqueModeActive: false, torqueAxisMask: 0};
+  const badge = $("freedriveModeBadge");
+  badge.dataset.mode = cm.id;
+  setText($("freedriveModeLabel"), cm.label);
+  const metaParts = [];
+  if (cm.torqueModeActive && cm.torqueAxisMask) metaParts.push(formatAxisMask(cm.torqueAxisMask, axisCount));
+  if (live && s.reportHz) metaParts.push(`${s.reportHz} Hz · port ${s.reportPort}`);
+  else if (!live) metaParts.push("Waiting for controller status");
+  else if (cm.id === "position_hold") metaParts.push("Armed-hold · mode 0");
+  else if (cm.id === "position_freedrive") metaParts.push("Position admittance · mode 2");
+  setText($("freedriveModeMeta"), metaParts.join(" · ") || "TCP port 502");
+
+  const sensDisabled = Boolean(live && s.teachSensitivity === 0);
+  $("teachSensWarn").hidden = !sensDisabled;
+  $("teachSensEnableKey").disabled = !live || !s.enabled || Boolean(s.err || s.stopAlarm) || RUN_BUSY.includes(r.state);
+
   freedriveKey.classList.toggle("on", on);
   setText($("freedriveLabel"), on ? "Freedrive on" : "Hold for freedrive");
-  freedriveKey.disabled = !(on || (ready(s) && !RUN_BUSY.includes(r.state)));
+  freedriveKey.disabled = !(on || (!sensDisabled && ready(s) && !RUN_BUSY.includes(r.state)));
   const locked = !live ? "Locked: no status" : RUN_BUSY.includes(r.state) ? "Locked: a program is under way"
-    : s.stopAlarm ? "Locked: use the E-stop" : s.err ? "Locked: clear the fault first" : !s.enabled ? "Locked: motors off"
+    : s.stopAlarm ? "Locked: use the E-stop" : s.err ? "Locked: clear the fault first"
+    : !s.enabled ? "Locked: motors off" : sensDisabled ? "Locked: TEACH_SENS is 0% (disabled)"
     : "Locked: wait for the arm to stop";
-  setText($("freedriveSub"), on ? "Press to leave" : freedriveKey.disabled ? locked : "Hold for 0.7 s");
-  sensitivity.input.disabled = on;
-  if (on && s.teachSensitivity) sensitivity.set(s.teachSensitivity);
+  setText($("freedriveSub"), on ? "Press to leave (mode 0)" : freedriveKey.disabled ? locked : "Hold for 0.7 s");
+
+  // Live TEACH_SENS slider (80..115): enabled in armed-hold AND while freedrive is active.
+  const canEditSens = Boolean(live && s.enabled && !s.err && !s.stopAlarm && !RUN_BUSY.includes(r.state)
+    && (on || [0, 2].includes(s.state)));
+  sensitivity.input.disabled = !canEditSens;
+  sensitivity.holder.classList.toggle("sens-zero", sensDisabled);
+  if (live && Number.isInteger(s.teachSensitivity)) {
+    if (s.teachSensitivity === 0) {
+      sensitivity.setNotice("0% · OFF", true);
+    } else if (s.teachSensitivity >= TEACH_MIN && s.teachSensitivity <= TEACH_MAX) {
+      sensitivity.set(s.teachSensitivity);
+    }
+  }
+
+  renderTorqueMeters(s);
+
   const moving = RUN_MOVING.includes(r.state);
   $("recordKey").disabled = !live || moving;
   const intoOk = Boolean(program) && !(RUN_BUSY.includes(r.state) && r.program === program.name);

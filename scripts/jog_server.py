@@ -132,11 +132,21 @@ SYNC_TOLERANCE_DEG = 1.0
 DRAG_LIMITS_DEG = plannermod.DRAG_LIMITS_DEG
 FREEDRIVE_MAX_S = 600.0  # freedrive ends on its own after this long
 FREEDRIVE_CONFIRM_S = 2.0  # how long the controller has to report a change of motion mode once asked
-# The teach sensitivity, in % as Umbratek's current SDK documents it (90 to 110, 100 its default). On the arm
-# (2026-10-21) 90 held where the hand let go; 100 and 110 made the shoulder and elbow lighter, but a raised elbow sank
-# back a few degrees. The controller boots at 0, which felt like 90; the pinned SDK's 1 to 5 was never tried.
-TEACH_SENSITIVITIES = (90, 100, 110)
+# Stage 5/6 teach sensitivity wire contract (0 = disabled, or 80..115 %). Default remains 90 % when omitted so
+# stock-firmware workflows and existing callers stay unchanged.
+TEACH_SENS_MIN = 80
+TEACH_SENS_MAX = 115
+TEACH_SENSITIVITIES = tuple(range(TEACH_SENS_MIN, TEACH_SENS_MAX + 1))
 TEACH_SENSITIVITY_DEFAULT = 90
+# UTRA 6-1000 actuator-accurate rated joint torque ceilings [Nm] (Stage 5/6 freedrive_limits::axis_torque_limits_nm)
+# and Guard 8 torque ceiling ratio (70 % -> [84, 91, 59.5, 22.4, 21, 15.4] Nm).
+JOINT_TORQUE_RATED_NM = (120.0, 130.0, 85.0, 32.0, 30.0, 22.0)
+GUARD8_TORQUE_RATIO = 0.70
+REPORT_100HZ_PROBE_TIMEOUT_S = 0.25  # fast failover to 10 Hz port 30001 when 30002 (report100) is closed
+TORQUE_MODE_POLL_S = 1.0  # how often to re-check cached ADRA 0x20=3 / optional native status during freedrive
+ADRA_LINE_JOINTS = 92
+ADRA_REG_MOTION_MODE = 0x20
+ADRA_MODE_TORQUE = 3
 MAX_BODY_BYTES = 262144  # programs can be long
 # The token every POST must carry. The program that starts the server may choose it, in this environment variable, to
 # call the POST API itself; otherwise it's random (docs/jog-panel.md).
@@ -188,6 +198,36 @@ def pick(value, allowed, name):
     return float(value)
 
 
+def validate_teach_sensitivity(value, allow_zero=False):
+    """Validate TEACH_SENS: integer 80..115 % (or 0 to disable freedrive when allow_zero is True)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or (
+            isinstance(value, float) and (not math.isfinite(value) or not value.is_integer())):
+        raise arm.ArmError(f"Unsupported teach sensitivity: {value!r}. Expected an integer from "
+                           f"{TEACH_SENS_MIN} to {TEACH_SENS_MAX}%"
+                           + (" (or 0 to disable freedrive)." if allow_zero else "."))
+    level = int(value)
+    if allow_zero and level == 0:
+        return 0
+    if TEACH_SENS_MIN <= level <= TEACH_SENS_MAX:
+        return level
+    if level == 0:
+        raise arm.ArmError(f"TEACH_SENS is 0% (freedrive disabled on controller). Set teach sensitivity between "
+                           f"{TEACH_SENS_MIN}% and {TEACH_SENS_MAX}% before entering freedrive.")
+    raise arm.ArmError(f"Unsupported teach sensitivity: {value!r}. Expected an integer from "
+                       f"{TEACH_SENS_MIN} to {TEACH_SENS_MAX}%"
+                       + (" (or 0 to disable freedrive)." if allow_zero else "."))
+
+
+def validate_native_status_url(url):
+    """Validate an optional loopback HTTP URL for native Stage 5/6 status info."""
+    if not url:
+        return None
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "http" or not parts.hostname or not local_controller(parts.hostname):
+        raise ValueError("--native-status must be an http:// URL on this PC (127.0.0.1, ::1, or localhost).")
+    return url
+
+
 def pick_index(value, size, name):
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < size:
         raise arm.ArmError(f"Unsupported {name}: {value!r}.")
@@ -237,12 +277,20 @@ capped_joint_speed = plannermod.capped_joint_speed
 class Panel:
     """Owns the arm connection, the live status and the commanded goal."""
 
-    def __init__(self, ip, model=None, cell_dir=CELL_DIR, brain=None, reduced_speed=False, hold_to_move=False):
+    def __init__(self, ip, model=None, cell_dir=CELL_DIR, brain=None, reduced_speed=False, hold_to_move=False,
+                 cmd_port=arm.CMD_PORT, report_port=arm.REPORT_PORT, report100_port=arm.REPORT_100HZ_PORT,
+                 native_status_url=None):
         self.ip = ip
         self.simulated = local_controller(ip)
+        self.cmd_port = cmd_port
+        self.report_port = report_port
+        self.report100_port = report100_port
+        self.report_port_active = None
+        self.report_hz = None
+        self.native_status_url = validate_native_status_url(native_status_url)
         self.model = model  # utra_model.ArmModel, or None when planned moves are off
         self.lock = threading.Lock()  # one SDK conversation at a time
-        self.arm = arm.open_arm(ip)
+        self.arm = arm.open_arm(ip, port=cmd_port)
         self.axis = arm.arm_axis(self.arm)
         self.mask = arm.full_mask(self.axis)
         # The controller's configured maximum accelerations (deg/s^2, mm/s^2), or None if it won't say.
@@ -268,7 +316,13 @@ class Panel:
         self.pending_points = {}  # frame name -> {"parent", "tool", "origin", "x", "xy"} touched so far
         self.pending_poses = {}  # tool name -> flange poses (4x4) touching one point
         self.freedrive_since = None
-        self.teach_level = None  # the teach sensitivity this server last set for freedrive
+        self.teach_level = self._read_teach_sens()  # live TEACH_SENS read from controller (0 = disabled, or 80..115)
+        self.torque_mode_active = False
+        self.torque_mode_axis_mask = 0
+        self.torque_mode_source = "motion_mode"
+        self._servo_mode_supported = True
+        self._last_torque_probe = 0.0
+        self.tcp_control_granted = None  # optional bool when native status reports it
         # Grippers: what each holds ({gripper: {"mass", "cog"}}), and the payload last sent to the controller, or due to
         # be sent once freedrive ends.
         self.held = {}
@@ -310,28 +364,172 @@ class Panel:
         acc = max(TOOL_ACC_MIN_MM_S2, speed / RAMP_S)
         return min(acc, self.tool_acc_max) if self.tool_acc_max else acc
 
+    def _read_teach_sens(self):
+        try:
+            ret, val = self.arm.get_teach_sens()
+        except Exception:
+            return None
+        if ret in arm.OK_CODES and isinstance(val, int) and 0 <= val <= 255:
+            return int(val)
+        return None
+
+    def _refusal_message(self, action, ret, frame=None):
+        if frame is not None:
+            if frame.get("err"):
+                return (f"The controller refused {action} (code {ret}): arm is in fault "
+                        f"({arm.error_text(frame['err'])}). Clear the fault with Enable first.")
+            if frame.get("enable", 0) & self.mask != self.mask:
+                return (f"The controller refused {action} (code {ret}): arm is disarmed (motors off). "
+                        "Hold Enable first.")
+        if self.tcp_control_granted is False:
+            return (f"The controller refused {action} (code {ret}): TCP control is not granted "
+                    "(operator lease required).")
+        if ret in (-5, -6):
+            return (f"The controller refused {action} (code {ret}): TCP control may not be granted, "
+                    "or the operation is not permitted in the current state.")
+        if ret == -3:
+            return f"The controller timed out on {action} (code {ret}). Check the controller link."
+        return f"The controller refused {action} (code {ret})."
+
     # ---- live status ---------------------------------------------------------
 
+    def _open_report(self, prefer_100hz):
+        if prefer_100hz and self.report100_port:
+            try:
+                rep = arm.StatusReport(self.ip, timeout=REPORT_100HZ_PROBE_TIMEOUT_S, port=self.report100_port)
+                rep.sock.settimeout(2.0)
+                return rep, self.report100_port, 100
+            except OSError:
+                pass
+        rep = arm.StatusReport(self.ip, timeout=2.0, port=self.report_port)
+        return rep, self.report_port, 10
+
     def _read_reports(self):
+        prefer_100hz = True
         while not self.closing:
             try:
-                report = arm.StatusReport(self.ip, timeout=2.0)
+                report, active_port, hz = self._open_report(prefer_100hz)
             except OSError:
+                self.report_port_active = None
+                self.report_hz = None
                 time.sleep(1.0)
                 continue
+            self.report_port_active = active_port
+            self.report_hz = hz
             try:
                 while not self.closing:
                     frame = report.read()
                     now = time.monotonic()
                     self.frame_seq += 1
                     self.latest = (self.frame_seq, frame, now)
+                    prev_mode = self.frame["mode"] if self.frame is not None else None
                     self.frame, self.frame_at = frame, now
+                    if frame["mode"] != 2 and self.torque_mode_active:
+                        self.torque_mode_active = False
+                        self.torque_mode_axis_mask = 0
+                        self.torque_mode_source = "motion_mode"
+                    elif prev_mode != 2 and in_freedrive(frame):
+                        self._last_torque_probe = 0.0
+                        self._wake.set()
                     if self.stop_alarm and (frame["status"] == 4 or not frame["enable"] & self.mask or frame["err"]):
                         self.stop_alarm = False
             except (OSError, ValueError, struct.error):
+                prefer_100hz = True
                 time.sleep(0.5)
             finally:
                 report.close()
+
+    def _poll_native_status(self):
+        if not self.native_status_url:
+            return False
+        try:
+            with urllib.request.urlopen(self.native_status_url, timeout=0.25) as reply:
+                payload = json.loads(reply.read(65536).decode("utf-8"))
+        except (OSError, ValueError, http.client.HTTPException):
+            return False
+        if not isinstance(payload, dict):
+            return False
+        comm = payload.get("commission") if isinstance(payload.get("commission"), dict) else payload
+        if "tcp_control_granted" in comm and isinstance(comm["tcp_control_granted"], bool):
+            self.tcp_control_granted = comm["tcp_control_granted"]
+        if "teach_sens" in comm and isinstance(comm["teach_sens"], int) and not isinstance(comm["teach_sens"], bool):
+            if 0 <= comm["teach_sens"] <= 255:
+                self.teach_level = comm["teach_sens"]
+        if "torque_mode_active" in comm:
+            active = bool(comm["torque_mode_active"])
+            mask = comm.get("torque_mode_axis_mask", 0)
+            mask = int(mask) & self.mask if isinstance(mask, int) and not isinstance(mask, bool) else 0
+            self.torque_mode_active = active
+            self.torque_mode_axis_mask = mask if active else 0
+            self.torque_mode_source = "native_status"
+            return True
+        return False
+
+    def _probe_torque_mode(self, force=False):
+        now = time.monotonic()
+        if not force and now - self._last_torque_probe < TORQUE_MODE_POLL_S:
+            return
+        self._last_torque_probe = now
+        frame = self.frame
+        if self._poll_native_status():
+            return
+        if frame is None:
+            return
+        if not self.lock.acquire(timeout=0.02):
+            return
+        try:
+            ts = self._read_teach_sens()
+            if ts is not None:
+                self.teach_level = ts
+            if not in_freedrive(frame):
+                self.torque_mode_active = False
+                self.torque_mode_axis_mask = 0
+                self.torque_mode_source = "motion_mode"
+                return
+            if not self._servo_mode_supported:
+                return
+            mask = 0
+            for idx in range(self.axis):
+                ret, val = self.arm.get_utrc_int8_now(ADRA_LINE_JOINTS, idx + 1, ADRA_REG_MOTION_MODE)
+                if ret == 0 and isinstance(val, int) and val in (1, 2, 3):
+                    if val == ADRA_MODE_TORQUE:
+                        mask |= (1 << idx)
+                else:
+                    self._servo_mode_supported = False
+                    self.torque_mode_active = False
+                    self.torque_mode_axis_mask = 0
+                    self.torque_mode_source = "motion_mode"
+                    return
+            self.torque_mode_active = mask != 0
+            self.torque_mode_axis_mask = mask
+            self.torque_mode_source = "servo_reg_0x20"
+        except Exception:
+            self._servo_mode_supported = False
+        finally:
+            self.lock.release()
+
+    def _control_mode(self, frame):
+        if frame is None:
+            return {"id": "offline", "label": "Offline", "torqueModeActive": False,
+                    "torqueAxisMask": 0, "source": "motion_mode"}
+        if frame["err"]:
+            return {"id": "fault", "label": "Fault", "torqueModeActive": False,
+                    "torqueAxisMask": 0, "source": "motion_mode"}
+        if frame["enable"] & self.mask != self.mask:
+            return {"id": "disarmed", "label": "Disarmed", "torqueModeActive": False,
+                    "torqueAxisMask": 0, "source": "motion_mode"}
+        if frame["status"] == 4:
+            return {"id": "stopped", "label": "Stopped", "torqueModeActive": False,
+                    "torqueAxisMask": 0, "source": "motion_mode"}
+        if in_freedrive(frame):
+            if self.torque_mode_active:
+                return {"id": "native_torque", "label": "Native Torque Mode (0x20=3)",
+                        "torqueModeActive": True, "torqueAxisMask": self.torque_mode_axis_mask,
+                        "source": self.torque_mode_source}
+            return {"id": "position_freedrive", "label": "Position Freedrive",
+                    "torqueModeActive": False, "torqueAxisMask": 0, "source": self.torque_mode_source}
+        return {"id": "position_hold", "label": "Position Hold",
+                "torqueModeActive": False, "torqueAxisMask": 0, "source": "motion_mode"}
 
     def _fresh_frame(self):
         """The latest status frame, waiting out a short stall in the controller's status stream."""
@@ -381,13 +579,23 @@ class Panel:
     def status(self):
         frame = self.frame
         age = time.monotonic() - self.frame_at if frame is not None else None
+        rated = list(JOINT_TORQUE_RATED_NM[:self.axis])
         out = {"ip": self.ip, "simulated": self.simulated, "note": self.note, "noteOk": self.note_ok,
                "stopAlarm": self.stop_alarm, "live": age is not None and age <= LOST_S,
-               "age": None if age is None else round(age, 2), "manual": self.manual_status()}
+               "age": None if age is None else round(age, 2), "manual": self.manual_status(),
+               "reportPort": self.report_port_active, "reportHz": self.report_hz,
+               "torqueRated": rated, "torqueCeilingRatio": GUARD8_TORQUE_RATIO,
+               "teachSensitivity": self.teach_level, "teachSensDisabled": self.teach_level == 0,
+               "controlMode": self._control_mode(frame if (age is not None and age <= LOST_S) else None)}
         out["brain"] = self.brain.status() if self.brain is not None else \
             {"url": None, "ok": False, "error": "the brain is off (the server was started with --brain off)"}
         if frame is None:
             return out
+        torques = rounded(frame["torque"][:self.axis], 2)
+        load_pct = [
+            round((abs(tau) / cap) * 100.0, 1) if (tau is not None and cap > 0) else None
+            for tau, cap in zip(torques, rated)
+        ]
         out.update({
             "state": frame["status"],
             "enabled": frame["enable"] & self.mask == self.mask,
@@ -397,6 +605,8 @@ class Panel:
             "queued": frame["queued"],
             "joints": rounded([math.degrees(j) for j in frame["joints"][:self.axis]], 3),
             "pose": rounded(frame["pose"][:3], 2) + rounded([math.degrees(v) for v in frame["pose"][3:6]], 3),
+            "torque": torques,
+            "torqueLoadPct": load_pct,
         })
         if self.model is not None:  # mm from the flange to each joint's axis, for the joint speed redline
             out["toolRadii"] = rounded([r * 1000.0 for r in self.model.tool_radii(out["joints"])], 1)
@@ -414,7 +624,8 @@ class Panel:
                                           "halt", "hit")}
         out["run"]["lastEvent"] = run["events"][-1] if run["events"] else None
         out["freedrive"] = in_freedrive(frame)
-        out["teachSensitivity"] = self.teach_level  # what this server last set for freedrive (None before)
+        out["teachSensitivity"] = self.teach_level
+        out["teachSensDisabled"] = self.teach_level == 0
         out["mode"] = frame["mode"]
         out["cellRevision"] = self.cell.revision
         out["tool"] = self.cell.data["active"]["tool"]
@@ -471,13 +682,16 @@ class Panel:
                     raise arm.ArmError(f"After Enable the controller reports motion mode {self.frame['mode']}, not "
                                        "position mode (0).")
 
-            arm.guarded(self.ip, self.arm, switch_on, STOP_LOCK_WAIT_S)
+            arm.guarded(self.ip, self.arm, switch_on, STOP_LOCK_WAIT_S, port=self.cmd_port)
             self.goal_kind = self.goal = None
             self.sent_at = 0.0
             if stopped():  # a STOP while the motors were switched on, which switching them on may have undone: it
                 # stands, made again before the lock lets a move in (stop() takes self.lock only in freedrive)
                 self.stop("STOP was pressed while Enable made the arm ready")
                 raise StoppedMeanwhile("STOP was pressed while Enable made the arm ready; it stays stopped.")
+            ts = self._read_teach_sens()
+            if ts is not None:
+                self.teach_level = ts
         return self._say("Motors on. Click a key to move one step; hold it to repeat.")
 
     def stop(self, cause=None):
@@ -488,7 +702,7 @@ class Panel:
         # Over the panel's own connection (the controller serves only one), without waiting for self.lock: the
         # SDK's own lock keeps the stop from interleaving with a request another thread has in flight.
         try:
-            confirmed = arm.stop_arm(self.ip, self.arm, STOP_LOCK_WAIT_S)
+            confirmed = arm.stop_arm(self.ip, self.arm, STOP_LOCK_WAIT_S, port=self.cmd_port)
         finally:
             with self.stop_lock:
                 self.stops_ended += 1
@@ -496,11 +710,16 @@ class Panel:
         self.goal_kind = self.goal = None
         self.sent_at = 0.0
         self.stop_alarm = not confirmed
+        self.torque_mode_active = False
+        self.torque_mode_axis_mask = 0
+        self.torque_mode_source = "motion_mode"
         frame = self.frame
-        if frame is not None and frame["mode"] == 2:  # STOP also ends freedrive
+        if frame is not None and frame["mode"] == 2:  # STOP also ends freedrive if the controller kept mode 2
             if self.lock.acquire(timeout=STOP_LOCK_WAIT_S):
                 try:
-                    self.arm.set_motion_mode(0)
+                    ret_m, cur_mode = self.arm.get_motion_mode()
+                    if ret_m not in arm.OK_CODES or cur_mode == 2:
+                        self.arm.set_motion_mode(0)
                 except Exception:
                     pass
                 finally:
@@ -1253,19 +1472,67 @@ class Panel:
                          "outputs": int(outs[1]) if isinstance(outs, list) else None}
         return out
 
-    def freedrive(self, on, sensitivity=None, reenable=True):
-        """Enter freedrive (motion mode 2, joint teaching) at a teach sensitivity in TEACH_SENSITIVITIES, or leave it.
+    def get_teach_sensitivity(self):
+        """Read live TEACH_SENS (0x48) from TCP port 502."""
+        with self.lock:
+            ret, val = self.arm.get_teach_sens()
+        if ret not in arm.OK_CODES:
+            raise arm.ArmError(self._refusal_message("reading TEACH_SENS", ret, self.frame))
+        level = int(val)
+        self.teach_level = level
+        return {"sensitivity": level, "disabled": level == 0, "min": TEACH_SENS_MIN, "max": TEACH_SENS_MAX}
 
-        Umbratek's order (their SDK's readme, and the controller's own dashboard): the settings first, then the motors on
-        and the arm ready, then mode 2. What this arm did (2026-10-21, tools/capture/teach_probe.py): writing the teach
-        sensitivity stops it; mode 2 is ignored while it's stopped, and taken at once from ready, after which it reports
-        state 1; STOP holds it rigid, still in mode 2; leaving mode 2 switches the motors off onto their brakes (J3
-        settles about 0.45 deg). So entering may run Enable's checked sequence first, and leaving runs it again after,
-        unless `reenable` is False (freedrive timing out, with nobody at the arm)."""
+    def set_teach_sensitivity(self, sensitivity):
+        """Write live TEACH_SENS (0x48) over TCP port 502: 80..115 %, or 0 to disable freedrive."""
+        level = validate_teach_sensitivity(sensitivity, allow_zero=True)
+        if self.runner.busy:
+            raise arm.ArmError("A program is running. Stop it before changing teach sensitivity.")
+        if self.grip_lock.locked():
+            raise arm.ArmError("A gripper is opening or closing. Wait for it before changing teach sensitivity.")
+        frame = self._fresh_frame()
+        if frame["err"] or self.stop_alarm:
+            raise arm.ArmError("Clear the fault first (hold Enable) before changing TEACH_SENS.")
+        if frame["enable"] & self.mask != self.mask:
+            raise arm.ArmError("The arm is disarmed (motors off). Hold Enable before changing TEACH_SENS.")
+        was_freedrive = in_freedrive(frame)
+        if not was_freedrive and (frame["status"] in (1, 3) or self._busy(frame)):
+            raise arm.ArmError("The arm is moving. Wait for it to stop before changing TEACH_SENS.")
+        with self.lock:
+            asked = time.monotonic()
+            ret = self.arm.set_teach_sens(level)
+            if ret not in arm.OK_CODES:
+                cur = self._read_teach_sens()
+                if cur is not None:
+                    self.teach_level = cur
+                raise arm.ArmError(self._refusal_message(f"TEACH_SENS={level}%", ret, frame))
+            ret_r, readback = self.arm.get_teach_sens()
+            self.teach_level = int(readback) if ret_r in arm.OK_CODES else level
+            ret_ms, ms = self.arm.get_motion_status()
+        if level == 0:
+            if was_freedrive:
+                self._await_frame(asked, lambda f: f["mode"] != 2, 0.6)
+                self.freedrive_since = None
+                self.torque_mode_active = False
+                self.torque_mode_axis_mask = 0
+                self.torque_mode_source = "motion_mode"
+                return self._say("TEACH_SENS set to 0%: freedrive disabled on controller (returned to Position Hold).")
+            return self._say("TEACH_SENS set to 0%: freedrive is disabled on the controller.")
+        if ret_ms in arm.OK_CODES and ms == 4 and not was_freedrive:
+            return self._say(f"Teach sensitivity set to {self.teach_level}%. Controller stopped on write; "
+                             "hold Enable or enter freedrive.")
+        return self._say(f"Teach sensitivity set to {self.teach_level}%.")
+
+    def freedrive(self, on, sensitivity=None, reenable=True):
+        """Enter freedrive (motion mode 2) at TEACH_SENS in 80..115 %, or leave cleanly via mode 0.
+
+        On Stage 5/6 controllers, writing TEACH_SENS keeps armed-hold without dropping brakes, and set_motion_mode(0)
+        returns directly to armed-hold with zero brake drop and zero autonomous motion. On stock Umbratek firmware
+        (and utra_sim.py), writing TEACH_SENS stops the arm and mode 0 drops onto brakes, so Enable runs only when the
+        controller actually reports stopped/disabled."""
         if not on:
             return self._leave_freedrive(reenable)
-        level = pick(TEACH_SENSITIVITY_DEFAULT if sensitivity is None else sensitivity, TEACH_SENSITIVITIES,
-                     "teach sensitivity")
+        level = validate_teach_sensitivity(TEACH_SENSITIVITY_DEFAULT if sensitivity is None else sensitivity,
+                                           allow_zero=False)
         if self.runner.busy:
             raise arm.ArmError("A program is running. Stop it before freedrive.")
         if self.grip_lock.locked():
@@ -1280,15 +1547,19 @@ class Panel:
             raise arm.ArmError("The motors are off. Hold Enable first.")
         if frame["status"] in (1, 3) or self._busy(frame):
             raise arm.ArmError("The arm is moving. Wait for it to stop.")
+        stopped_by_write = False
         with self.lock:
             ret, current = self.arm.get_teach_sens()
             written = None
             if ret not in arm.OK_CODES or current != level:
                 written = time.monotonic()
-                if self.arm.set_teach_sens(int(level)) not in arm.OK_CODES:
-                    raise arm.ArmError("The controller refused the teach sensitivity.")
+                ret_w = self.arm.set_teach_sens(int(level))
+                if ret_w not in arm.OK_CODES:
+                    raise arm.ArmError(self._refusal_message(f"TEACH_SENS={level}%", ret_w, frame))
+                ret_ms, ms = self.arm.get_motion_status()
+                stopped_by_write = (ret_ms in arm.OK_CODES and ms == 4)
         self.teach_level = int(level)
-        if written is not None:  # the write stops the arm: wait for that, then make it ready again
+        if written is not None and stopped_by_write:  # stock firmware stops the arm on 0x48 write
             self._await_frame(written, lambda f: f["status"] == 4, 1.0)
         if self._fresh_frame()["status"] == 4:
             self.enable()  # Enable's checks (no jump) and sequence: ready in position mode
@@ -1300,34 +1571,48 @@ class Panel:
             asked = time.monotonic()
             ret = self.arm.set_motion_mode(2)
         if ret not in arm.OK_CODES:
-            raise arm.ArmError(f"The controller refused freedrive (code {ret}); the arm holds, ready.")
+            raise arm.ArmError(self._refusal_message("freedrive", ret, frame))
         frame = self._await_frame(asked, in_freedrive, FREEDRIVE_CONFIRM_S)
         if frame is None:
-            self.stop("the controller didn't enter freedrive")  # and leaves mode 2 if it took it: motors off
+            self.stop("the controller didn't enter freedrive")  # and leaves mode 2 if it took it
             last = self.frame or {}
             raise arm.ArmError(f"The controller didn't enter freedrive (it reports state {last.get('status')}, mode "
                                f"{last.get('mode')}, error {last.get('err')}); stopped. Hold Enable to carry on.")
         self.freedrive_since = time.monotonic()
-        return self._say(f"Freedrive on (sensitivity {level}%): guide the arm by hand and record targets as you go. "
-                         "Leaving switches the motors off and on again.")
+        self._probe_torque_mode(force=True)
+        mode_name = self._control_mode(frame)["label"]
+        return self._say(f"Freedrive on ({mode_name}, sensitivity {level}%): guide the arm by hand. "
+                         "Press Freedrive off or STOP to return to Position Hold.")
 
     def _leave_freedrive(self, reenable):
         frame = self._fresh_frame()
         self.freedrive_since = None
         if frame["mode"] != 2:
+            self.torque_mode_active = False
+            self.torque_mode_axis_mask = 0
+            self.torque_mode_source = "motion_mode"
             return self._say("Not in freedrive.")
         with self.lock:
             asked = time.monotonic()
             ret = self.arm.set_motion_mode(0)
-        if ret not in arm.OK_CODES or self._await_frame(asked, lambda f: f["mode"] != 2, FREEDRIVE_CONFIRM_S) is None:
+        left_frame = self._await_frame(asked, lambda f: f["mode"] != 2, FREEDRIVE_CONFIRM_S) if ret in arm.OK_CODES else None
+        if ret not in arm.OK_CODES or left_frame is None:
             confirmed, _ = self.stop("the controller didn't confirm leaving freedrive")
             if not confirmed:
                 raise arm.ArmError("STOP NOT CONFIRMED leaving freedrive: press the hardware E-stop now.")
             raise arm.ArmError("The controller didn't confirm leaving freedrive; stopped. Hold Enable to carry on.")
+        self.torque_mode_active = False
+        self.torque_mode_axis_mask = 0
+        self.torque_mode_source = "motion_mode"
         note = ""
-        if self.payload_due:  # a grasp or release in freedrive: the payload goes now, with the motors off
+        if self.payload_due:  # a grasp or release in freedrive: send the payload now
             self.send_payload()
             note = f" The payload it holds now ({self.payload_sent[0]:g} kg) went to the controller."
+            left_frame = self._fresh_frame()
+        # Stage 5/6 clean exit: set_motion_mode(0) returned directly to armed-hold without dropping brakes.
+        if (left_frame["enable"] & self.mask == self.mask and left_frame["status"] in (0, 2)
+                and not left_frame["err"]):
+            return self._say("Freedrive off: returned cleanly to Position Hold." + note)
         if not reenable:
             return self._say("Freedrive off: the motors are off and the arm rests on its brakes. Hold Enable to carry "
                              "on." + note)
@@ -1585,6 +1870,8 @@ class Panel:
                 except arm.ArmError:
                     pass
                 self.freedrive_since = None
+            if frame is not None and not sent_at and not self.runner.moving:
+                self._probe_torque_mode()
             if frame is None or not sent_at or self.runner.moving:
                 continue  # nothing of the page's under way (a program's moves have their own supervision)
             now = time.monotonic()
@@ -1625,9 +1912,9 @@ def static_file(url_path):
     return None
 
 
-def load_three():
+def load_three(download=True):
     """three.js's files as {path: bytes}, each matching its hash in THREE_FILES: read from THREE_DIR, or downloaded
-    there when missing or altered. Returns (files, None), or ({}, why) when one can't be had, say with no internet."""
+    there when missing or altered (when `download` is True). Returns (files, None), or ({}, why) when one can't be had."""
     files, dead, announced = {}, {}, False
     for path, digest in THREE_FILES.items():
         local = os.path.join(THREE_DIR, *path.split("/"))
@@ -1639,6 +1926,8 @@ def load_three():
         if hashlib.sha256(data).hexdigest() == digest:
             files[path] = data
             continue
+        if not download:
+            return {}, "three.js not cached locally (offline mode)"
         if not announced:
             print(f"Downloading three.js {THREE_VERSION} for the 3D view (the first time only)...")
             announced = True
@@ -1861,6 +2150,9 @@ def api_get(panel, path, query):
     if path == "/api/calls":
         with panel.calls_lock:
             return {"ok": True, "calls": [dict(c) for c in panel.calls]}
+    if path == "/api/teach-sensitivity":
+        info = panel.get_teach_sensitivity()
+        return dict(ok=True, **info)
     return None
 
 
@@ -2114,6 +2406,10 @@ def api_post(panel, path, body):
         return {"ok": True, "io": panel.io_state(), "message": f"{body.get('output')} set to {1 if body.get('value') else 0}."}
     if path == "/api/freedrive":
         return {"ok": True, "message": panel.freedrive(bool(body.get("on")), body.get("sensitivity"))}
+    if path == "/api/teach-sensitivity":
+        message = panel.set_teach_sensitivity(body.get("sensitivity"))
+        return {"ok": True, "sensitivity": panel.teach_level, "disabled": panel.teach_level == 0,
+                "min": TEACH_SENS_MIN, "max": TEACH_SENS_MAX, "message": message}
     if path == "/api/manual":
         message = panel.set_manual(body)
         return {"ok": True, "manual": panel.manual_status(), "message": message}
@@ -2227,11 +2523,31 @@ def main(argv=None):
                              f"{TOOL_REDLINE_MM_S:g} mm/s (POST /api/manual changes it)")
     parser.add_argument("--hold-to-move", action="store_true",
                         help="start with hold-to-move on: nothing moves without a current hold (POST /api/hold)")
+    parser.add_argument("--cmd-port", type=int, default=arm.CMD_PORT,
+                        help=f"controller UTRC TCP command port (default {arm.CMD_PORT})")
+    parser.add_argument("--report-port", type=int, default=arm.REPORT_PORT,
+                        help=f"controller 10 Hz status TCP port (default {arm.REPORT_PORT})")
+    parser.add_argument("--report100-port", type=int, default=arm.REPORT_100HZ_PORT,
+                        help=f"controller 100 Hz status TCP port (default {arm.REPORT_100HZ_PORT}; 0 to disable)")
+    parser.add_argument("--native-status", default=None,
+                        help="optional loopback http:// URL providing Stage 5/6 native status JSON")
+    parser.add_argument("--no-three-download", action="store_true",
+                        help="do not attempt to download three.js from the internet when missing locally")
     args = parser.parse_args(argv)
     if not 1024 <= args.port <= 65535:
         parser.error("--port must be between 1024 and 65535")
     if not 0.5 <= args.brain_timeout <= 120:
         parser.error("--brain-timeout must be between 0.5 and 120 s")
+    for flag, port_val, allow_zero in (("--cmd-port", args.cmd_port, False),
+                                       ("--report-port", args.report_port, False),
+                                       ("--report100-port", args.report100_port, True)):
+        lo = 0 if allow_zero else 1
+        if not lo <= port_val <= 65535:
+            parser.error(f"{flag} must be between {lo} and 65535")
+    try:
+        native_status_url = validate_native_status_url(args.native_status)
+    except ValueError as e:
+        parser.error(str(e))
     try:
         token = panel_token()
     except ValueError as e:
@@ -2250,7 +2566,9 @@ def main(argv=None):
         print(f"Warning: couldn't load the arm model ({e}). The 3D view and planned moves are off.", file=sys.stderr)
         model = None
     try:
-        panel = Panel(args.ip, model, args.cell, link, args.reduced_speed, args.hold_to_move)
+        panel = Panel(args.ip, model, args.cell, link, args.reduced_speed, args.hold_to_move,
+                      cmd_port=args.cmd_port, report_port=args.report_port,
+                      report100_port=args.report100_port or None, native_status_url=native_status_url)
     except (arm.ArmError, cellmod.CellError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
@@ -2259,7 +2577,7 @@ def main(argv=None):
               "The 3D view and planned moves are off.", file=sys.stderr)
         panel.model = None
     model = panel.model
-    three, missing = load_three() if model else ({}, None)  # with no model there's no 3D view to draw
+    three, missing = load_three(download=not args.no_three_download) if model else ({}, None)
     if missing:
         print(f"Warning: couldn't download three.js {THREE_VERSION}, which draws the 3D view ({missing}). The panel "
               "works without the 3D view; to get it, check this PC can reach the internet and start the jog panel "
@@ -2267,6 +2585,9 @@ def main(argv=None):
     config = {"ip": args.ip, "axis": panel.axis, "jointSteps": JOINT_STEPS, "jointSpeeds": JOINT_SPEEDS,
               "toolSteps": TOOL_STEPS, "rotSteps": ROT_STEPS, "toolSpeeds": TOOL_SPEEDS,
               "jointRated": JOINT_RATED_DEG_S[:panel.axis], "toolRedline": TOOL_REDLINE_MM_S, "armReach": ARM_REACH_MM,
+              "torqueRated": list(JOINT_TORQUE_RATED_NM[:panel.axis]), "torqueCeilingRatio": GUARD8_TORQUE_RATIO,
+              "teachSensMin": TEACH_SENS_MIN, "teachSensMax": TEACH_SENS_MAX,
+              "teachSensDefault": TEACH_SENSITIVITY_DEFAULT,
               "defaults": DEFAULTS, "maxLeadSteps": MAX_LEAD_STEPS, "freshS": FRESH_S,
               "model": {"base": MODEL_URL, "urdf": os.path.basename(utra_model.URDF_PATH)} if model else None,
               "cart": {"base": CART_URL, "visuals": model.cart_visuals} if model else None,

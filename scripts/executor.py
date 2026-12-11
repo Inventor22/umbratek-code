@@ -7,7 +7,8 @@ within the plan's estimate x 1.5 + 2 s. A path from the brain is several joint s
 one before ended, and the next is sent only once the arm has arrived. A controller error, an unexpected stop or pause,
 status older than LOST_S, or a request to abort (pause or stop; checked before each segment is sent, too) stops the
 arm. Status older than FRESH_S holds judgement until it's fresh again (the Wi-Fi link stalls for about 3 s now and
-then). The controller's frame queue count isn't trusted: the capture's frames always read 0. Standard library only.
+then). Arrival also requires frame["queued"] == 0 so controllers that report their queue depth drain before the next
+segment is sent (stock frames read 0). Standard library only.
 """
 from __future__ import annotations
 
@@ -182,7 +183,7 @@ class Executor:
                 else:
                     gap_mm, gap_deg = kin.pose_distance(k.tool_pose(q, plan.tool), seg_goal_pose)
                     arrived = gap_mm <= ARRIVAL_MM and gap_deg <= ARRIVAL_TURN_DEG
-                if arrived and frame["status"] in (0, 2) and (seen_moving or now - sent > 0.6):
+                if arrived and frame["status"] in (0, 2) and frame["queued"] == 0 and (seen_moving or now - sent > 0.6):
                     on_event("move.arrived", segment=i + 1, of=n, seconds=round(now - sent, 2))
                     break
                 if not seen_moving and now - sent > NOT_STARTED_S and max(abs(a - b) for a, b in zip(q, first)) < 0.01:
