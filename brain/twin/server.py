@@ -352,6 +352,7 @@ def state_of(twin, t, controller, clock=time.time):
                       "T_base_camera": T.round(9).tolist()}
     return {"time": t, "wallTime": clock(), "joints": [round(math.degrees(v), 5) for v in twin.data.qpos[twin.qadr]],
             "flange": pose(twin.flange()), "tcp": pose(twin.tcp()), "controller": controller,
+            "physics": twin.physics.name,
             "contacts": twin.contacts(), "zones": {k: list(v) for k, v in twin.zone_clearances().items()},
             "obstacles": {name: pose(twin.obstacle_pose(name)) for name in twin.built.obstacles},
             "obstacleShapes": {o.name: {"shape": o.shape, "size": list(o.size), "fixed": o.fixed, "mesh": o.mesh}

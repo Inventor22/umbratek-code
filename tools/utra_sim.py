@@ -67,6 +67,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import crc16  # noqa: E402
 import motion_profile  # noqa: E402
 import utra_model  # noqa: E402
+import utra_physics  # noqa: E402
 
 AXIS = 6
 CONTROL_PORT = 30099
@@ -473,6 +474,10 @@ class Arm:
         self.velocity = [0.0] * AXIS
         self.accel = [0.0] * AXIS
         self.nudge = [0.0] * AXIS
+        self.physics = utra_physics.get_profile(
+            getattr(a, "physics_profile", "default"),
+            cogging=False if getattr(a, "no_cogging", False) else None,
+        )
 
     # -- state ----------------------------------------------------------------------------------------------
     def queued(self):
@@ -493,8 +498,20 @@ class Arm:
         t[0] += math.radians(self.a.enable_jump if self.enable else self.a.stale_target)
         return t
 
-    def tau(self):
-        return [REST_TAU[j] + TAU_PER_ACC * math.degrees(self.accel[j]) for j in range(AXIS)]
+    def tau(self, q=None):
+        if self.physics.name == "default":
+            return [REST_TAU[j] + TAU_PER_ACC * math.degrees(self.accel[j]) for j in range(AXIS)]
+        q_now = self.q if q is None else q
+        pay = self.config["payload"]
+        return utra_physics.predict_torque(
+            q_now,
+            self.velocity,
+            self.accel,
+            self.physics,
+            payload_kg=pay[0],
+            payload_com_m=(pay[1] / 1000.0, pay[2] / 1000.0, pay[3] / 1000.0),
+            g_dir=tuple(self.config["gravity"]),
+        )
 
     # -- motion -----------------------------------------------------------------------------------------------
     def progress(self, now):
@@ -885,7 +902,8 @@ class Arm:
                 q = self.joints_at(now)
                 return {"ok": True, "joints": [math.degrees(v) for v in q], "pose": self.pose(q), "mode": self.mode,
                         "enable": self.enable, "status": self.status, "err": self.err, "queued": len(self.queue),
-                        "moving": self.current is not None, "config": self.config,
+                        "moving": self.current is not None, "config": self.config, "tau": self.tau(q),
+                        "physics_profile": self.physics.name,
                         "inputs": {"tool": self.inputs[2], "controller": self.inputs[3]},
                         "outputs": {"tool": self.outputs[2], "controller": self.outputs[3]},
                         "grippers": {f"{'tool' if line == 2 else 'controller'}.{bit}": {
@@ -1026,7 +1044,7 @@ def serve_report(conn, arm):
                     joints = [math.nan] * AXIS if arm.nan_joints else q
                     frame = struct.pack("<HBBBIIBBH", 41 + 8 * AXIS, AXIS, arm.status, arm.mode, arm.brake,
                                         arm.enable, arm.err, arm.warn, arm.queued())
-                    frame += struct.pack(f"<{AXIS}f6f{AXIS}f", *joints, *pose, *arm.tau())
+                    frame += struct.pack(f"<{AXIS}f6f{AXIS}f", *joints, *pose, *arm.tau(q))
                 conn.sendall(frame)
                 next_at = next_tick(next_at, 0.1)
         except OSError:
@@ -1113,6 +1131,10 @@ def make_parser():
     p.add_argument("--tcp-jerk", type=float, default=2000.0, help="configured tool jerk, mm/s^3 (2000)")
     p.add_argument("--collision-sens", type=int, default=0, help="collision sensitivity at start, 0-5 (0, as captured)")
     p.add_argument("--teach-sens", type=int, default=0, help="teach sensitivity at start (0, as the controller boots)")
+    p.add_argument("--physics-profile", default="default", choices=sorted(utra_physics.PROFILES),
+                   help="torque/dynamics physics profile: 'default' (legacy REST_TAU) or 's8c-real-arm-v1'")
+    p.add_argument("--no-cogging", action="store_true",
+                   help="disable 10x PMSM cogging ripple on J3..J6 when using a calibrated physics profile")
     p.add_argument("--multi-client", action="store_true",
                    help="serve several command connections at once (the real controller serves one)")
     p.add_argument("--no-report", action="store_true", help="do not serve port 30001")

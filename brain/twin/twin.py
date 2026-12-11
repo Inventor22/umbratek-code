@@ -16,6 +16,7 @@ import math
 import numpy as np
 
 from . import model as twin_model
+from . import physics as twin_physics
 from . import repo
 from .cameras import Cameras, frame_of
 
@@ -86,8 +87,10 @@ class Twin:
                                                        for n, (a, v) in self.free.items()})
             self.cameras.close()
         self.built = twin_model.build(self.scene)
+        self.physics = self.built.physics
         self.model = twin_model.compile_model(self.built)
         self.data = mujoco.MjData(self.model)
+        self._dyn_data = mujoco.MjData(self.model)
         m = self.model
         joints = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n) for n in twin_model.JOINTS]
         self.qadr = np.array([m.jnt_qposadr[j] for j in joints])
@@ -183,6 +186,113 @@ class Twin:
             T[:3, :3], T[:3, 3] = self.data.xmat[b].reshape(3, 3), self.data.xpos[b]
             out.append(T)
         return out
+
+    # ---- physics / torque-mode dynamics ---------------------------------------------------------------------------
+    def _static_mujoco_gravity(self, q):
+        """Uncompensated MuJoCo gravity torque (qfrc_bias at dq=0) using scratch _dyn_data, without mutating data."""
+        import mujoco
+        d = self._dyn_data
+        d.qpos[:] = self.model.qpos0
+        d.qvel[:] = 0.0
+        d.qacc[:] = 0.0
+        d.qpos[self.qadr] = q
+        mujoco.mj_forward(self.model, d)
+        return d.qfrc_bias[self.vadr].copy(), d.qfrc_gravcomp[self.vadr].copy()
+
+    def gravity_torque(self, q=None):
+        """Net static gravity torque (Nm) for joints `q` (default: current), scaled by the profile's per-axis alpha.
+        Returns zeros for gravcomp=1.0 profiles ('default')."""
+        q_arr = self.data.qpos[self.qadr] if q is None else np.asarray(q, dtype=float)
+        g_bias, g_comp = self._static_mujoco_gravity(q_arr)
+        net = g_bias - g_comp
+        if not self.physics.use_explicit_inertials:
+            return net
+        ratio = np.asarray(self.physics.alpha, dtype=float) / float(self.physics.mass_scale)
+        return ratio * net + np.asarray(self.physics.tau_bias_nm, dtype=float)
+
+    def cogging_torque(self, q=None, include_cogging=None, scale=None):
+        """10x-per-motor-rev (N=1000/rev, 0.3600 deg period) PMSM cogging torque (Nm) on J3..J6."""
+        q_arr = self.data.qpos[self.qadr] if q is None else np.asarray(q, dtype=float)
+        return np.asarray(
+            twin_physics.cogging_torque(q_arr, self.physics, include_cogging=include_cogging, scale=scale),
+            dtype=float,
+        )
+
+    def friction_torque(self, dq=None, smooth=True):
+        """Joint friction torque (Nm): Stribeck/Coulomb + viscous damping for this profile."""
+        dq_arr = self.data.qvel[self.vadr] if dq is None else np.asarray(dq, dtype=float)
+        return np.asarray(twin_physics.friction_torque(dq_arr, self.physics, smooth=smooth), dtype=float)
+
+    def inverse_torque(self, q=None, dq=None, ddq=None, include_cogging=None, smooth_friction=True):
+        """Required motor torque (Nm) at `(q, dq, ddq)` computed from MuJoCo's rigid-body dynamics (M(q)*ddq +
+        C(q, dq) + g_mj(q)) plus per-axis gravity scale alpha, joint friction, and optional 10x PMSM cogging."""
+        import mujoco
+        q_arr = self.data.qpos[self.qadr] if q is None else np.asarray(q, dtype=float)
+        dq_arr = np.zeros(twin_physics.AXES, dtype=float) if dq is None else np.asarray(dq, dtype=float)
+        ddq_arr = np.zeros(twin_physics.AXES, dtype=float) if ddq is None else np.asarray(ddq, dtype=float)
+
+        g_bias_static, g_comp_static = self._static_mujoco_gravity(q_arr)
+        d = self._dyn_data
+        d.qpos[:] = self.model.qpos0
+        d.qvel[:] = 0.0
+        d.qacc[:] = 0.0
+        d.qpos[self.qadr] = q_arr
+        d.qvel[self.vadr] = dq_arr
+        mujoco.mj_forward(self.model, d)
+        ddq_full = np.zeros(self.model.nv, dtype=float)
+        ddq_full[self.vadr] = ddq_arr
+        qfrc_inert = np.zeros(self.model.nv, dtype=float)
+        mujoco.mj_mulM(self.model, d, qfrc_inert, ddq_full)
+        tau = qfrc_inert[self.vadr] + d.qfrc_bias[self.vadr] - d.qfrc_gravcomp[self.vadr]
+        if self.physics.use_explicit_inertials:
+            net_static = g_bias_static - g_comp_static
+            ratio = np.asarray(self.physics.alpha, dtype=float) / float(self.physics.mass_scale)
+            tau = tau + (ratio - 1.0) * net_static + np.asarray(self.physics.tau_bias_nm, dtype=float)
+        tau = tau + self.friction_torque(dq_arr, smooth=smooth_friction)
+        tau = tau + self.cogging_torque(q_arr, include_cogging=include_cogging)
+        return tau
+
+    def apply_physics_forces(self, tau_ext=None, include_cogging=None):
+        """Apply calibrated internal joint torques not native to MJCF (per-axis alpha gravity residual and 10x PMSM
+        cogging ripple) plus optional external torque `tau_ext` (e.g. human hand push in freedrive) to qfrc_applied."""
+        q_arr = self.data.qpos[self.qadr]
+        applied = np.zeros(twin_physics.AXES, dtype=float)
+        if self.physics.use_explicit_inertials:
+            g_bias_static, g_comp_static = self._static_mujoco_gravity(q_arr)
+            net_static = g_bias_static - g_comp_static
+            ratio = np.asarray(self.physics.alpha, dtype=float) / float(self.physics.mass_scale)
+            applied -= (ratio - 1.0) * net_static + np.asarray(self.physics.tau_bias_nm, dtype=float)
+        applied -= self.cogging_torque(q_arr, include_cogging=include_cogging)
+        if tau_ext is not None:
+            applied += np.asarray(tau_ext, dtype=float)
+        self.data.qfrc_applied[self.vadr] = applied
+        return applied
+
+    def step_torque(self, tau_cmd, dt=None, tau_ext=None, include_cogging=None):
+        """Advance MuJoCo forward dynamics in torque-control / freedrive mode over `dt` seconds (default: one model
+        timestep) with motor torques `tau_cmd` (Nm), native MuJoCo Coulomb frictionloss & viscous damping, exact
+        per-axis gravity scale alpha, optional 10x cogging ripple, and optional external hand torque `tau_ext`."""
+        import mujoco
+        if self.model.nu < twin_physics.AXES:
+            raise twin_model.SceneError(
+                f"Torque-mode stepping requires a calibrated physics profile with actuators (got {self.physics.name!r}; "
+                "use Scene(physics='s8c-real-arm-v1'))."
+            )
+        step_dt = self.model.opt.timestep
+        span = step_dt if dt is None else float(dt)
+        if span <= 0.0:
+            raise twin_model.SceneError(f"dt must be positive, got {dt!r}.")
+        steps = max(1, int(round(span / step_dt)))
+        tau_arr = np.asarray(tau_cmd, dtype=float)
+        if tau_arr.shape != (twin_physics.AXES,):
+            raise twin_model.SceneError(f"tau_cmd must have {twin_physics.AXES} torques (Nm), got shape {tau_arr.shape}.")
+        for _ in range(steps):
+            self.data.ctrl[:twin_physics.AXES] = tau_arr
+            self.apply_physics_forces(tau_ext=tau_ext, include_cogging=include_cogging)
+            mujoco.mj_step(self.model, self.data)
+        self.t = (0.0 if self.t is None else self.t) + steps * step_dt
+        self.q = self.data.qpos[self.qadr].copy()
+        return self.q, self.data.qvel[self.vadr].copy()
 
     # ---- obstacles ------------------------------------------------------------------------------------------------
     def add_obstacle(self, obstacle):

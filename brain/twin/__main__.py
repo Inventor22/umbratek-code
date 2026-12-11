@@ -27,6 +27,7 @@ import sys
 import time
 
 from . import model as twin_model
+from . import physics as twin_physics
 from . import repo
 from .model import CameraSpec, Scene
 
@@ -39,6 +40,10 @@ def load_scene(args):
     scene = Scene.load(args.scene) if args.scene else Scene()
     if getattr(args, "cell", None):
         scene.cell = os.path.abspath(args.cell)
+    if getattr(args, "physics", None):
+        scene.physics = args.physics
+    if getattr(args, "no_cogging", False):
+        scene.cogging = False
     return scene
 
 
@@ -48,6 +53,11 @@ def cmd_serve(args, sim_args):
     utra_sim = repo.spine("utra_sim")
     scene = load_scene(args)
     twin = Twin(scene)
+    sim_args = list(sim_args)
+    if twin.physics.name != "default" and not any(a == "--physics-profile" or a.startswith("--physics-profile=") for a in sim_args):
+        sim_args.extend(["--physics-profile", twin.physics.name])
+    if not twin.physics.cogging_enabled and twin.physics.name != "default" and "--no-cogging" not in sim_args:
+        sim_args.append("--no-cogging")
     host = coupling.Host(args.host, sim_args)
     api = server.TwinServer(twin, args.host, args.port, PERIOD_S)
     url = f"http://{args.host}:{args.port}"
@@ -137,9 +147,11 @@ def cmd_check(args):
     print(f"Python {sys.version.split()[0]}, MuJoCo {mujoco.__version__}, NumPy {np.__version__}, "
           f"rendering: {os.environ.get('MUJOCO_GL', 'glfw (default)')}")
     t0 = time.perf_counter()
-    twin = Twin(Scene(cameras=[CameraSpec(**OVERVIEW)]))
+    scene = Scene(cameras=[CameraSpec(**OVERVIEW)], physics=args.physics or "default",
+                  cogging=False if args.no_cogging else None)
+    twin = Twin(scene)
     print(f"model generated and compiled in {time.perf_counter() - t0:.2f} s: {twin.model.nbody} bodies, "
-          f"{twin.model.ngeom} geoms")
+          f"{twin.model.ngeom} geoms, physics={twin.physics.name}")
     twin.set_joints([math.radians(v) for v in HOME_DEG])
     t0 = time.perf_counter()
     frame = twin.render("overview")
@@ -158,6 +170,10 @@ def main(argv=None):
     s.add_argument("--port", type=int, default=30100, help="the twin's HTTP port (default 30100)")
     s.add_argument("--scene", help="scene file (JSON): cell, obstacles, cameras")
     s.add_argument("--cell", help="cell folder (cell.json), overriding the scene's")
+    s.add_argument("--physics", choices=sorted(twin_physics.PROFILES),
+                   help="physics profile: 'default' or 's8c-real-arm-v1' (overrides scene)")
+    s.add_argument("--no-cogging", action="store_true",
+                   help="disable 10x PMSM cogging ripple on J3..J6 when using a calibrated physics profile")
     s.add_argument("--viewer", action="store_true",
                    help="also start the viewer (python -m brain.twin view), in a process of its own")
     v = sub.add_parser("view", help="MuJoCo's viewer on a running twin, read-only")
@@ -170,13 +186,19 @@ def main(argv=None):
     n = sub.add_parser("snapshot", help="render the scene's cameras once")
     n.add_argument("--scene")
     n.add_argument("--cell")
+    n.add_argument("--physics", choices=sorted(twin_physics.PROFILES))
+    n.add_argument("--no-cogging", action="store_true")
     n.add_argument("--joints", help="joint angles, deg, comma-separated (default the simulator's start pose)")
     n.add_argument("--out", default="twin-frames", help="folder for the files (default ./twin-frames)")
     e = sub.add_parser("export", help="write the generated MJCF and meshes")
     e.add_argument("--scene")
     e.add_argument("--cell")
+    e.add_argument("--physics", choices=sorted(twin_physics.PROFILES))
+    e.add_argument("--no-cogging", action="store_true")
     e.add_argument("out")
-    sub.add_parser("check", help="check the environment and render a test frame")
+    c = sub.add_parser("check", help="check the environment and render a test frame")
+    c.add_argument("--physics", choices=sorted(twin_physics.PROFILES))
+    c.add_argument("--no-cogging", action="store_true")
     args, rest = p.parse_known_args(argv)
     if rest and args.cmd != "serve":
         p.error(f"unrecognised arguments: {' '.join(rest)}")
