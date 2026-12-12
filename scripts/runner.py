@@ -79,14 +79,17 @@ import brain_link
 import brain_protocol as bp
 import cell as cellmod
 import kinematics as kin
+import path_recorder
 import planner as plannermod
 import safety
 from executor import Interrupted, MoveFailed
 
 STEP_TYPES = ("move", "wait", "set", "pulse", "if", "repeat", "call", "comment", "halt", "learned", "gripper", "count",
-              "retry", "fallback", "home", "notify")
+              "retry", "fallback", "home", "notify", "follow_path")
 MOVE_KINDS = ("joint", "line", "planned")
 GRIPPER_ACTIONS = ("open", "close", "grasp")
+FOLLOW_PATH_DEFAULT_TCP = 120.0
+FOLLOW_PATH_DEFAULT_BLEND = 8.0
 IO = re.compile(r"^(tool|controller)\.(\d{1,2})$")
 MAX_DEPTH = 6
 MAX_STEPS = 2000
@@ -174,7 +177,7 @@ def dotted(path):
 
 # ---- checking programs ---------------------------------------------------------------------------------------
 
-def check_program(program, cell, load=None, depth=0, seen=None):
+def check_program(program, cell, load=None, depth=0, seen=None, paths=None):
     """A program checked and tidied (ids added where missing); ProgramError says which step is wrong and why."""
     if not isinstance(program, dict):
         raise ProgramError("A program is an object with a name and steps.")
@@ -196,9 +199,12 @@ def check_program(program, cell, load=None, depth=0, seen=None):
         count[0] += 1
         if count[0] > MAX_STEPS:
             raise ProgramError(f"A program may have at most {MAX_STEPS} steps.")
-        if not isinstance(s, dict) or s.get("type") not in STEP_TYPES:
+        raw_type = s.get("type") if isinstance(s, dict) else None
+        if raw_type is None and isinstance(s, dict) and s.get("kind") in ("follow_path",):
+            raw_type = s["kind"]
+        if not isinstance(s, dict) or raw_type not in STEP_TYPES:
             raise ProgramError(f"{where(path)}: unknown step {s!r}.")
-        kind = s["type"]
+        kind = raw_type
         sid = s.get("id") or f"s{count[0]}"
         while sid in ids:
             sid += "x"
@@ -283,8 +289,22 @@ def check_program(program, cell, load=None, depth=0, seen=None):
                 if depth + 1 > MAX_DEPTH:
                     raise ProgramError(f"calls nest more than {MAX_DEPTH} deep")
                 if load is not None:
-                    check_program(load(callee), cell, load, depth + 1, seen)
+                    check_program(load(callee), cell, load, depth + 1, seen, paths=paths)
                 o["program"] = callee
+            elif kind == "follow_path":
+                pname = cellmod.check_name(s.get("path"), "path")
+                if paths is not None:
+                    pdoc = paths.load(pname)
+                    path_recorder.validate_knots(pdoc.get("knots"))
+                approach = s.get("approach", True)
+                if not isinstance(approach, bool):
+                    raise ProgramError(f"Unsupported approach flag: {approach!r} (expected true or false).")
+                o["kind"] = "follow_path"
+                o["path"] = pname
+                o["speed_scale"] = number(s.get("speed_scale", 1.0), "speed_scale", 0.05, 2.0)
+                o["max_tcp_mm_s"] = number(s.get("max_tcp_mm_s", FOLLOW_PATH_DEFAULT_TCP), "max_tcp_mm_s", 1.0, 1000.0)
+                o["blend_mm"] = number(s.get("blend_mm", FOLLOW_PATH_DEFAULT_BLEND), "blend_mm", 0.0, 50.0)
+                o["approach"] = approach
             elif kind == "comment":
                 o["text"] = str(s.get("text", ""))[:500]
             elif kind == "halt":
@@ -312,7 +332,7 @@ def check_program(program, cell, load=None, depth=0, seen=None):
                         raise ProgramError(f"a check is an input and the value it must read, not {check!r}")
                     io_name(check.get("input"), "input")
                     o["check"] = {"input": check["input"], "value": int(number(check.get("value"), "input value", 0, 1))}
-        except (ProgramError, cellmod.CellError) as e:
+        except (ProgramError, cellmod.CellError, path_recorder.PathError) as e:
             raise ProgramError(f"{where(path)} ({kind}): {e}")
         return o
 
@@ -352,14 +372,16 @@ def step_list(steps, path):
 
 def programs_using(programs, name, what="target"):
     """The saved programs that use the target `name` (a move to it, a learned step near it, safe home to it), or with
-    `what` "pattern" the pattern (a move to one of its slots, or counting it), or "gripper" the gripper, as
-    'program <name>'."""
+    `what` "pattern" the pattern (a move to one of its slots, or counting it), "gripper" the gripper, or "path" a
+    recorded freedrive path (follow_path), as 'program <name>'."""
     def uses(s):
         kind = s.get("type")
         if what == "pattern":
             return kind in ("move", "count") and s.get("pattern") == name
         if what == "gripper":
             return kind == "gripper" and s.get("gripper") == name
+        if what == "path":
+            return kind == "follow_path" and s.get("path") == name
         return (kind in ("move", "home") and s.get("target") == name) or (kind == "learned" and s.get("near") == name)
     out = []
     for program in programs.names():
@@ -437,9 +459,9 @@ class Programs:
         except FileNotFoundError:
             raise ProgramError(f"There's no program called {name!r}.")
 
-    def save(self, program, cell, revision=None):
+    def save(self, program, cell, revision=None, paths=None):
         with self.lock:
-            checked = check_program(program, cell, self.load)
+            checked = check_program(program, cell, self.load, paths=paths)
             path = self.path(checked["name"])
             current = 0
             if os.path.exists(path):
@@ -537,9 +559,10 @@ class Runner:
         if mode not in ("run", "step", "dry"):
             raise ProgramError(f"Unsupported mode: {mode!r}.")
         cell = self.panel.cell
+        paths_store = getattr(self.panel, "paths", None)
         if program is None:
             program = self.programs.load(name)
-        checked = check_program(program, cell, self.programs.load)
+        checked = check_program(program, cell, self.programs.load, paths=paths_store)
         if from_path is not None and (not isinstance(from_path, list) or not all(isinstance(i, int) and i >= 0
                                                                                   for i in from_path)):
             raise ProgramError(f"Unsupported starting step: {from_path!r}.")
@@ -627,6 +650,7 @@ class Runner:
         self.counts = None  # a dry run's copy of the patterns' counters
         self.anchor = None  # (step id, line poses, tool) of a straight line under way
         self.homing = None  # (step id, where its retract goes, whether it's done) of a safe home under way
+        self.path_cursor = None  # (step id, next knot index) of a follow_path under way
         self.dropped = None  # (zone, why) when an interlock stopped holding during a move: the pause is the interlock's
         self.total = 0.0
         try:
@@ -721,7 +745,8 @@ class Runner:
             self._steps(program, s[branch], path, depth)
             return
         if kind == "call":
-            callee = check_program(self.programs.load(s["program"]), self.panel.cell, self.programs.load)
+            callee = check_program(self.programs.load(s["program"]), self.panel.cell, self.programs.load,
+                                   paths=getattr(self.panel, "paths", None))
             self.log("call", program=s["program"], path=dotted(path))
             self._steps(callee, callee["steps"], path, depth + 1)
             return
@@ -733,7 +758,7 @@ class Runner:
         with self.lock:
             if self.request == "stop":
                 raise Stopped()
-        self.anchor = self.homing = None  # what failed isn't resumed
+        self.anchor = self.homing = self.path_cursor = None  # what failed isn't resumed
         if self.virtual is not None:
             return
         why = self.panel.why_not_ready()
@@ -790,7 +815,8 @@ class Runner:
                 if self.virtual is None:
                     self.panel.stop(f"{where(path)}: the brain's proposal was refused")
                 raise Faulted(f"{where(path)}: {e}", path, getattr(e, "hit", None))
-            except (ProgramError, cellmod.CellError, plannermod.PlanError, brain_link.BrainError) as e:
+            except (ProgramError, cellmod.CellError, plannermod.PlanError, brain_link.BrainError,
+                    path_recorder.PathError) as e:
                 if self.request == "stop":
                     raise Stopped()
                 self.log("step.failed", id=s["id"], reason=str(e))
@@ -903,6 +929,9 @@ class Runner:
             raise HaltHere(s["message"])
         if kind == "learned":
             self._learned(program, s, path)
+            return
+        if kind == "follow_path":
+            self._follow_path(program, s)
             return
         if kind == "move":
             s = self._slotted(s)
@@ -1067,6 +1096,54 @@ class Runner:
         else:
             self._execute(plan)
         self.homing = None
+
+    def _follow_path(self, program, s):
+        """Execute a recorded continuous freedrive path after whole-path pre-execution safety checking.
+
+        Every knot and segment (approach + all knot segments) is checked before any motion starts, respecting
+        joint limits, self/cart/floor/tool/zone collisions, guarded-zone interlocks, reduced speed, override,
+        hold-to-move, Pause/Resume (re-plans cleanly from current pose onto the remaining knots), and STOP.
+        """
+        panel, dry = self.panel, self.virtual is not None
+        start = self.virtual if dry else panel.current_joints()
+        start_knot = 0
+        if not dry and self.path_cursor is not None and self.path_cursor[0] == s["id"]:
+            start_knot = self.path_cursor[1]
+        plan = panel.plan_follow_path(
+            s, start, program["speed"]["joint"], bool(program.get("fullSpeed")), self.override,
+            dry=dry, start_knot=start_knot,
+        )
+        if getattr(plan, "speed_capped", False):
+            why = ("the program isn't marked for full speed" if not program.get("fullSpeed")
+                   else "the server's reduced speed is on")
+            self.log("speed.capped", speed=REDUCED_SPEED_MM_S, reason=f"reduced speed: {why}")
+        self.log("move.planned", text=plan.text, durationS=round(plan.duration, 2),
+                 pathName=s["path"], segments=len(plan.segments), blendMm=s["blend_mm"])
+        if dry:
+            self._guards(plan)
+            self.virtual = plan.goal
+            self.total += plan.duration
+            return
+        if not plan.segments:
+            self.path_cursor = None
+            return
+        knot_indices = getattr(plan, "knot_indices", [])
+        base_desc = describe(s)
+        total_segs = len(plan.segments)
+
+        def on_path_event(event, **detail):
+            self.log(event, **detail)
+            seg_num = detail.get("segment")
+            if event == "move.sent" and seg_num:
+                with self.lock:
+                    self.step_text = f"{base_desc} \u00b7 segment {seg_num}/{total_segs}"
+            elif event == "move.arrived" and seg_num and seg_num - 1 < len(knot_indices):
+                done_knot = knot_indices[seg_num - 1]
+                self.path_cursor = (s["id"], min(done_knot + 1, knot_indices[-1]))
+
+        self.path_cursor = (s["id"], start_knot)
+        panel.executor.execute(plan, self._watching(plan), on_path_event)
+        self.path_cursor = None
 
     # -- steps the brain proposes ------------------------------------------------------------------------------------
     def _tool_cap(self, program):
@@ -1277,6 +1354,9 @@ def describe(s):
         return f"{'Straight line' if s['kind'] == 'line' else 'Joint move'} to {to}{extra}"
     if kind == "learned":
         return f"Learned skill {s['skill']} near {s['near']}"
+    if kind == "follow_path":
+        scale = f" at {s['speed_scale']:g}\u00d7" if s.get("speed_scale", 1.0) != 1.0 else ""
+        return f"Follow path {s['path']}{scale} (max {s['max_tcp_mm_s']:g} mm/s)"
     if kind == "wait":
         return f"Wait {s['seconds']:g} s" if "seconds" in s else f"Wait for {s['input']} = {s['value']}"
     if kind == "set":

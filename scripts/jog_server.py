@@ -47,6 +47,7 @@ import brain_link
 import cell as cellmod
 import kinematics as kin
 import loopback_http
+import path_recorder
 import planner as plannermod
 import runner as runnermod
 import stage7 as stage7mod
@@ -330,10 +331,12 @@ class Panel:
         self.stop_alarm = False  # a stop we couldn't confirm; cleared once the arm is seen stopped
         self.closing = False
         self.brain = brain  # brain_link.BrainLink, or None with --brain off
-        # The machine-tending featureset: the cell (tools, frames, targets, zones), programs and their runner.
+        # The machine-tending featureset: the cell (tools, frames, targets, zones), programs, recorded paths and runner.
         self.cell = cellmod.Cell(cell_dir)
         self.counters = cellmod.Counters(cell_dir)
         self.programs = runnermod.Programs(cell_dir)
+        self.paths = path_recorder.Paths(cell_dir)
+        self.path_recorder = path_recorder.PathRecorder(model=self.model)
         self.executor = Executor(self)
         self.runner = runnermod.Runner(self, self.programs, os.path.join(cell_dir, "logs"))
         self._cell_models = {}
@@ -448,6 +451,7 @@ class Panel:
                     self.latest = (self.frame_seq, frame, now)
                     prev_mode = self.frame["mode"] if self.frame is not None else None
                     self.frame, self.frame_at = frame, now
+                    self.path_recorder.on_frame(frame, now, axis=self.axis)
                     if frame["mode"] != 2 and self.torque_mode_active:
                         self.torque_mode_active = False
                         self.torque_mode_axis_mask = 0
@@ -984,6 +988,8 @@ class Panel:
         out["held"] = {name: dict(part) for name, part in self.held.items()}
         out["counters"] = self.counters.snapshot()
         out["stage7"] = self.stage7_status(include_catalog=False, force_poll=False)
+        out["pathRecorder"] = self.path_recorder.status()
+        out["pathsCount"] = len(self.paths.names())
         with self.calls_lock:
             out["calls"] = [dict(c) for c in self.calls if not c["seen"]][-10:]
         return out
@@ -1066,6 +1072,7 @@ class Panel:
         self.torque_mode_active = False
         self.torque_mode_axis_mask = 0
         self.torque_mode_source = "motion_mode"
+        self.path_recorder.stop_on_exit("STOP was pressed")
         was_impedance = self._stage7_impedance_active()
         if self.stage7_sim is not None:
             self.stage7_sim.on_stop("impedance_operator_stop")
@@ -1336,6 +1343,192 @@ class Panel:
                                                                label=goal["label"]), start, dry)
         return self.plan_guarded(lambda p: p.line(start, goal["pose"], tool, speed, ori_speed, label=goal["label"]),
                                  start, dry)
+
+    def plan_follow_path(self, step, start, default_joint_speed, full_speed, override, dry=False, start_knot=0):
+        """Plan and safety-check an entire recorded freedrive path step (including guarded-zone interlocks)."""
+        doc = self.paths.load(step["path"])
+        tool = self.cell.tool_matrix()
+        return self.plan_guarded(
+            lambda p: p.follow_path(
+                start, doc["knots"],
+                speed_scale=step["speed_scale"],
+                max_tcp_mm_s=step["max_tcp_mm_s"],
+                blend_mm=step["blend_mm"],
+                approach=step["approach"],
+                tool=tool,
+                default_joint_speed=default_joint_speed,
+                full_speed=full_speed,
+                override=override,
+                label=step["path"],
+                start_knot=start_knot,
+            ),
+            start, dry,
+        )
+
+    def path_record_start(self, body):
+        """Begin continuous freedrive path capture at the controller's telemetry rate."""
+        if self.runner.busy:
+            raise path_recorder.PathError("A program is running. Stop it before recording a path.")
+        frame = self._fresh_frame()
+        if not in_freedrive(frame):
+            raise path_recorder.PathError("Enter freedrive first before starting continuous path recording.")
+        frame_name = body.get("frame", cellmod.BASE)
+        if frame_name != cellmod.BASE and frame_name not in self.cell.data["frames"]:
+            raise path_recorder.PathError(f"There's no frame called {frame_name!r}.")
+        tool_name = self.cell.data["active"]["tool"]
+        tool_matrix = self.cell.tool_matrix(tool_name)
+        self.path_recorder.start(
+            tool_name=tool_name,
+            tool_matrix=tool_matrix,
+            frame_name=frame_name,
+            initial_frame=frame,
+            now=self.frame_at,
+            axis=self.axis,
+        )
+        return {
+            "ok": True,
+            "recorder": self.path_recorder.status(),
+            "message": self._say(f"Recording freedrive path (tool {tool_name}, frame {frame_name})… guide the arm."),
+        }
+
+    def path_record_stop(self, body):
+        """Stop continuous path capture and deterministically condition the recorded trajectory."""
+        tol_mm = body.get("simplify_tol_mm", path_recorder.DEFAULT_TOL_MM)
+        tol_deg = body.get("simplify_tol_deg", path_recorder.DEFAULT_TOL_DEG)
+        cmodel = self.cell_model() if self.model is not None else None
+        draft = self.path_recorder.stop(
+            model=self.model, collision_model=cmodel, tol_mm=tol_mm, tol_deg=tol_deg,
+        )
+        msg = (f"Path recorded: {draft['raw_samples']} samples \u2192 {draft['knot_count']} knots, "
+               f"{draft['tcp_length_mm']:.1f} mm TCP arc, {draft['duration_s']:.2f} s"
+               + ("" if draft["collision_preview"]["clear"]
+                  else f" (preview warning: {draft['collision_preview']['reason']})"))
+        return {
+            "ok": True,
+            "draft": draft,
+            "recorder": self.path_recorder.status(),
+            "message": self._say(msg, ok=draft["collision_preview"]["clear"]),
+        }
+
+    def path_record_preview(self, body):
+        """Re-condition the last recorded raw buffer with updated RDP tolerances."""
+        tol_mm = body.get("simplify_tol_mm", path_recorder.DEFAULT_TOL_MM)
+        tol_deg = body.get("simplify_tol_deg", path_recorder.DEFAULT_TOL_DEG)
+        cmodel = self.cell_model() if self.model is not None else None
+        draft = self.path_recorder.recondition(
+            model=self.model, collision_model=cmodel, tol_mm=tol_mm, tol_deg=tol_deg,
+        )
+        msg = (f"Re-simplified: {draft['raw_samples']} samples \u2192 {draft['knot_count']} knots "
+               f"(tol {draft['simplify_tol_mm']:g} mm / {draft['simplify_tol_deg']:g}\u00b0, "
+               f"{draft['tcp_length_mm']:.1f} mm).")
+        return {
+            "ok": True,
+            "draft": draft,
+            "recorder": self.path_recorder.status(),
+            "message": self._say(msg, ok=draft["collision_preview"]["clear"]),
+        }
+
+    def path_record_discard(self):
+        self.path_recorder.discard()
+        return {
+            "ok": True,
+            "recorder": self.path_recorder.status(),
+            "message": self._say("Recorded path draft discarded."),
+        }
+
+    def path_detail(self, name):
+        doc = self.paths.load(name)
+        tool_name = doc.get("tool")
+        tool_mat = self.cell.tool_matrix(tool_name) if tool_name in self.cell.data["tools"] else self.cell.tool_matrix()
+        cmodel = self.cell_model() if self.model is not None else None
+        metrics = path_recorder.compute_metrics(
+            doc["knots"], model=self.model, tool=tool_mat, collision_model=cmodel,
+        )
+        return {"ok": True, "path": doc, "metrics": metrics}
+
+    def path_save(self, body):
+        """Save the recorded draft (or explicit knots) to cell/paths/<name>.json, optionally adding follow_path."""
+        name = body.get("name")
+        tol_mm = body.get("simplify_tol_mm")
+        tol_deg = body.get("simplify_tol_deg")
+        cmodel = self.cell_model() if self.model is not None else None
+        if body.get("knots") is not None:
+            tool_name = body.get("tool") or self.cell.data["active"]["tool"]
+            frame_name = body.get("frame") or cellmod.BASE
+            if frame_name != cellmod.BASE and frame_name not in self.cell.data["frames"]:
+                raise path_recorder.PathError(f"There's no frame called {frame_name!r}.")
+            tool_mat = self.cell.tool_matrix(tool_name)
+            knots = body["knots"]
+            raw_samples = body.get("raw_samples", len(knots))
+            t_mm = path_recorder.DEFAULT_TOL_MM if tol_mm is None else tol_mm
+            t_deg = path_recorder.DEFAULT_TOL_DEG if tol_deg is None else tol_deg
+        else:
+            if self.path_recorder.recording:
+                draft = self.path_recorder.stop(
+                    model=self.model, collision_model=cmodel,
+                    tol_mm=path_recorder.DEFAULT_TOL_MM if tol_mm is None else tol_mm,
+                    tol_deg=path_recorder.DEFAULT_TOL_DEG if tol_deg is None else tol_deg,
+                )
+            elif self.path_recorder.draft is not None:
+                if tol_mm is not None or tol_deg is not None:
+                    draft = self.path_recorder.recondition(
+                        model=self.model, collision_model=cmodel,
+                        tol_mm=self.path_recorder.draft["simplify_tol_mm"] if tol_mm is None else tol_mm,
+                        tol_deg=self.path_recorder.draft["simplify_tol_deg"] if tol_deg is None else tol_deg,
+                    )
+                else:
+                    draft = self.path_recorder.draft
+            elif len(self.path_recorder.samples) >= 2:
+                draft = self.path_recorder.stop(
+                    model=self.model, collision_model=cmodel,
+                    tol_mm=path_recorder.DEFAULT_TOL_MM if tol_mm is None else tol_mm,
+                    tol_deg=path_recorder.DEFAULT_TOL_DEG if tol_deg is None else tol_deg,
+                )
+            else:
+                raise path_recorder.PathError("No recorded path to save. Record a path in freedrive first.")
+            tool_name = draft["tool"]
+            frame_name = draft["frame"]
+            tool_mat = self.cell.tool_matrix(tool_name) if tool_name in self.cell.data["tools"] else self.cell.tool_matrix()
+            knots = draft["knots"]
+            raw_samples = draft["raw_samples"]
+            t_mm = draft["simplify_tol_mm"]
+            t_deg = draft["simplify_tol_deg"]
+
+        doc, metrics = self.paths.save(
+            name=name, knots=knots, tool=tool_name, frame=frame_name, raw_samples=raw_samples,
+            simplify_tol_mm=t_mm, simplify_tol_deg=t_deg,
+            model=self.model, tool_matrix=tool_mat, collision_model=cmodel,
+            revision=body.get("revision"),
+        )
+        msg = (f"Path {doc['name']} saved ({metrics['knot_count']} knots from {doc['raw_samples']} samples, "
+               f"{metrics['tcp_length_mm']:.1f} mm).")
+        if body.get("program"):
+            prog = self.programs.load(body["program"])
+            step = {
+                "type": "follow_path",
+                "kind": "follow_path",
+                "path": doc["name"],
+                "speed_scale": body.get("speed_scale", 1.0),
+                "max_tcp_mm_s": body.get("max_tcp_mm_s", runnermod.FOLLOW_PATH_DEFAULT_TCP),
+                "blend_mm": body.get("blend_mm", runnermod.FOLLOW_PATH_DEFAULT_BLEND),
+                "approach": body.get("approach", True),
+            }
+            steps, at = prog["steps"], body.get("at")
+            if at:
+                container, index = runnermod.step_list(steps, at)
+                container.insert(index + 1, step)
+            else:
+                steps.append(step)
+            saved = self.programs.save(prog, self.cell, prog.get("revision"), paths=self.paths)
+            msg += f" Added follow_path to {saved['name']}."
+        return {
+            "ok": True,
+            "path": doc,
+            "metrics": metrics,
+            "paths": self.paths.list_summaries(),
+            "recorder": self.path_recorder.status(),
+            "message": self._say(msg),
+        }
 
     def plan_retract(self, start, goal, speed, ori_speed=30.0, dry=False):
         """Safe home's retract: the straight move from `start` back along the tool to `goal` (4x4), or, if it can't all
@@ -1960,6 +2153,7 @@ class Panel:
     def _leave_freedrive(self, reenable):
         frame = self._fresh_frame()
         self.freedrive_since = None
+        self.path_recorder.stop_on_exit("freedrive ended")
         if frame["mode"] != 2:
             self.torque_mode_active = False
             self.torque_mode_axis_mask = 0
@@ -2388,7 +2582,8 @@ def make_handler(panel, token, page, port, three):
                 query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
                 try:
                     reply = api_get(panel, path, query)
-                except (arm.ArmError, cellmod.CellError, runnermod.ProgramError, plannermod.PlanError, MoveFailed) as e:
+                except (arm.ArmError, cellmod.CellError, runnermod.ProgramError, plannermod.PlanError,
+                        path_recorder.PathError, MoveFailed) as e:
                     reply = {"ok": False, "message": str(e)}
                 if reply is not None:
                     return self._send(200, reply)
@@ -2441,7 +2636,7 @@ def make_handler(panel, token, page, port, three):
             except stage7mod.Stage7ValidationError as e:
                 return self._send(400, {"ok": False, "message": panel._say(str(e), ok=False)})
             except (arm.ArmError, cellmod.CellError, runnermod.ProgramError, plannermod.PlanError,
-                    MoveFailed, stage7mod.Stage7RefusalError) as e:
+                    path_recorder.PathError, MoveFailed, stage7mod.Stage7RefusalError) as e:
                 return self._send(200, {"ok": False, "message": panel._say(str(e), ok=False)})
             return self._send(404, {"ok": False, "message": "Not found."})
 
@@ -2536,6 +2731,12 @@ def api_get(panel, path, query):
         return dict(ok=True, **info)
     if path == "/api/stage7/status":
         return dict(ok=True, **panel.stage7_status(include_catalog=True, force_poll=True))
+    if path == "/api/paths":
+        if query.get("name"):
+            return panel.path_detail(query["name"])
+        return {"ok": True, "paths": panel.paths.list_summaries(), "recorder": panel.path_recorder.status()}
+    if path == "/api/path":
+        return panel.path_detail(query.get("name"))
     return None
 
 
@@ -2696,8 +2897,29 @@ def api_post(panel, path, body):
         return dict(cell_view(panel), message=f"{name}'s counter is at slot {slot} of {count}." if slot <= count
                     else f"{name}'s counter is past its last slot: used up.")
     if path == "/api/program":
-        saved = panel.programs.save(body.get("program"), cell, rev)
+        saved = panel.programs.save(body.get("program"), cell, rev, paths=panel.paths)
         return {"ok": True, "program": saved, "message": f"Program {saved['name']} saved."}
+    if path == "/api/paths/record/start":
+        return panel.path_record_start(body)
+    if path == "/api/paths/record/stop":
+        return panel.path_record_stop(body)
+    if path == "/api/paths/record/preview":
+        return panel.path_record_preview(body)
+    if path == "/api/paths/record/discard":
+        return panel.path_record_discard()
+    if path in ("/api/paths/save", "/api/paths"):
+        return panel.path_save(body)
+    if path == "/api/paths/delete":
+        name = body.get("name")
+        users = runnermod.programs_using(panel.programs, name, "path")
+        if users:
+            raise path_recorder.PathError(
+                f"Path {name!r} is used by {', '.join(users)}; take it out of "
+                f"{'them' if len(users) > 1 else 'it'} first."
+            )
+        panel.paths.delete(name)
+        return {"ok": True, "paths": panel.paths.list_summaries(),
+                "message": panel._say(f"Path {name} deleted.")}
     if path == "/api/program/delete":
         panel.programs.delete(body.get("name"))
         return {"ok": True, "message": f"Program {body.get('name')} deleted."}
@@ -2848,7 +3070,7 @@ def teach_target(panel, body):
             container.insert(index + 1, step)
         else:
             steps.append(step)
-        saved = panel.programs.save(program, cell, program.get("revision"))
+        saved = panel.programs.save(program, cell, program.get("revision"), paths=panel.paths)
         message += f" Added a {'straight' if move == 'line' else 'joint'} move to it in {saved['name']}."
     return dict(cell_view(panel), message=message, target=entry)
 

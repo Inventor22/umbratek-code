@@ -276,6 +276,99 @@ class Planner:
         goal = self.solve(seed or start, target, tool)
         return self.joint(start, goal, speed, label)
 
+    def follow_path(self, start, knots, speed_scale=1.0, max_tcp_mm_s=120.0, blend_mm=8.0, approach=True,
+                    tool=kin.IDENTITY, default_joint_speed=20.0, full_speed=False, override=100,
+                    label="the path", start_knot=0):
+        """Plan and safety-check an entire recorded freedrive path before any motion starts.
+
+        Checks every knot against DRAG_LIMITS_DEG and every segment (optional approach from `start` to
+        knots[start_knot] plus all remaining knot segments) with ONE `model.start_limits(first_pose)`
+        allowance (docs/decisions.md D124), enforcing self-collision, cart/floor, active tool capsule,
+        keep-out/guarded zones, per-joint rated speed, max_tcp_mm_s, override, and reduced-speed caps.
+        """
+        if not knots or len(knots) < 2:
+            raise PlanError(f"Not moving: {label} has fewer than 2 knots.")
+        if not 0 <= start_knot < len(knots):
+            raise PlanError(f"Not moving: invalid resume knot {start_knot} for {label}.")
+        start = [float(v) for v in start]
+        for idx, knot in enumerate(knots):
+            q = knot["q_deg"]
+            for j, v in enumerate(q):
+                low, high = DRAG_LIMITS_DEG[j]
+                if not low <= v <= high:
+                    raise PlanError(
+                        f"Not moving: knot {idx + 1} of {label} has J{j + 1} at {v:.1f}\u00b0, "
+                        f"outside {low:g}\u00b0 to {high:g}\u00b0."
+                    )
+
+        first_q = [float(v) for v in knots[start_knot]["q_deg"]]
+        start_gap = max(abs(a - b) for a, b in zip(start, first_q))
+        if start_knot == 0 and not approach and start_gap > 0.5:
+            raise PlanError(
+                f"Not moving: approach is off and the arm is {start_gap:.1f}\u00b0 from the start of {label}."
+            )
+
+        waypoints = [start]
+        seg_meta = []  # (knot_index, is_approach, dt_s)
+        if start_gap > 0.05:
+            waypoints.append(first_q)
+            seg_meta.append((start_knot, True, None))
+        for k in range(start_knot + 1, len(knots)):
+            q = [float(v) for v in knots[k]["q_deg"]]
+            if max(abs(a - b) for a, b in zip(waypoints[-1], q)) <= 1e-4:
+                continue
+            dt = float(knots[k]["t_s"]) - float(knots[k - 1]["t_s"])
+            waypoints.append(q)
+            seg_meta.append((k, False, dt if dt > 1e-3 else None))
+
+        if len(waypoints) < 2:
+            plan = Plan("joint", start, start, [start], [], 0.0, f"Already at the end of {label}", tool,
+                        segment_durations=[])
+            plan.knot_indices = []
+            plan.blend_mm = float(blend_mm)
+            plan.speed_capped = False
+            return plan
+
+        scale = float(speed_scale) * (float(override) / 100.0)
+        wanted_tcp = max(1.0, float(max_tcp_mm_s) * scale)
+        speed_capped = (self.reduced is not None or not full_speed) and wanted_tcp > REDUCED_SPEED_MM_S
+        tcp_cap = REDUCED_SPEED_MM_S if speed_capped else wanted_tcp
+
+        limits = self.model.start_limits(waypoints[0])
+        seg_plans = []
+        knot_indices = []
+        max_rated = max(JOINT_RATED_DEG_S)
+        for seg_idx, ((a, b), (knot_i, is_approach, dt)) in enumerate(zip(zip(waypoints, waypoints[1:]), seg_meta), 1):
+            lead = max(abs(y - x) for x, y in zip(a, b))
+            if is_approach or dt is None:
+                seg_speed = max(0.5, float(default_joint_speed) * scale)
+            else:
+                nominal = lead / max(dt / float(speed_scale), 0.05)
+                seg_speed = max(0.5, min(max_rated, nominal * (float(override) / 100.0)))
+            where_txt = (f"approach to knot {knot_i + 1}" if is_approach
+                         else f"segment {seg_idx} (to knot {knot_i + 1})")
+            try:
+                seg_plan = self.joint(a, b, seg_speed, label, tool=tool, tool_speed=tcp_cap, limits=limits)
+            except PlanError as e:
+                plain = str(e)[len("Not moving: "):] if str(e).startswith("Not moving: ") else str(e)
+                raise PlanError(f"Not moving: {label} {where_txt}: {plain}", e.hit)
+            seg_plans.append(seg_plan)
+            knot_indices.append(knot_i)
+
+        segments = [p.segments[0] for p in seg_plans]
+        durations = [p.duration for p in seg_plans]
+        total = sum(durations)
+        top = max(s[1] for s in segments)
+        why = next((f", {p.limited}" for p in seg_plans if p.limited), "")
+        text = (f"Follow path {label}: {len(segments)} segment{'s' if len(segments) != 1 else ''} "
+                f"at up to {top:g}\u00b0/s (TCP cap {tcp_cap:g} mm/s{why}), about {total:.1f} s")
+        plan = Plan("joint", waypoints[0], waypoints[-1], waypoints, segments, total, text, tool,
+                    segment_durations=durations)
+        plan.knot_indices = knot_indices
+        plan.blend_mm = float(blend_mm)
+        plan.speed_capped = speed_capped
+        return plan
+
     # -- straight lines --------------------------------------------------------------------------------------------
     def line(self, start, target, tool, speed, ori_speed=60.0, label="the target"):
         """A straight line of the tool point from where `start` puts it to `target` (4x4, base <- tool point)."""
