@@ -1041,6 +1041,114 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
     padding-top: 10px;
     border-top: 1px solid var(--seam);
   }
+  .teach-paths {
+    display: grid;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--seam);
+  }
+  .teach-paths-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+  }
+  .path-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--seam);
+    background: var(--well);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--ink-2);
+  }
+  .path-pill[data-state="recording"] { background: #2b100d; border-color: #8c2f26; color: var(--alarm); }
+  .path-pill[data-state="recording"] .led { background: var(--alarm); }
+  .path-pill[data-state="draft"] { background: #142a2b; border-color: #2e8b84; color: #8ef2e8; }
+  .path-pill[data-state="draft"] .led { background: #4fd1c5; }
+  .path-pill[data-state="warn"] { background: #2a1f0b; border-color: #8a6420; color: var(--amber); }
+  .path-pill[data-state="warn"] .led { background: var(--amber); }
+
+  .key.path-rec.recording {
+    background: linear-gradient(#4c1e18, #2b100d);
+    border-color: var(--alarm);
+    color: var(--alarm);
+  }
+  .key.path-rec.recording .led { background: var(--alarm); }
+  .key.preview-on {
+    border-color: #2e8b84;
+    background: #142a2b;
+    color: #8ef2e8;
+  }
+  .path-draft-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+    padding: 6px 10px;
+    background: #142628;
+    border: 1px solid #2e8b84;
+    border-radius: 4px;
+    font-size: 12px;
+    color: #c8f7f2;
+  }
+  .path-draft-bar.warn {
+    background: #2a1f0b;
+    border-color: #8a6420;
+    color: #f7d9a3;
+  }
+  .path-draft-bar b { color: var(--ink); font-weight: 650; }
+  .saved-paths { max-height: 170px; }
+
+  /* Program step badges for follow_path and Stage 7 compliant steps */
+  .step-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 7px;
+    padding: 1px 7px;
+    border-radius: 3px;
+    border: 1px solid var(--seam);
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.03em;
+    vertical-align: middle;
+    white-space: nowrap;
+  }
+  .step-badge.badge-path {
+    background: #142a2b;
+    border-color: #2e8b84;
+    color: #8ef2e8;
+  }
+  .step-badge.badge-compliant {
+    background: #251936;
+    border-color: #7c52b5;
+    color: #d9bdff;
+  }
+  .step-live {
+    display: inline-block;
+    margin-left: 7px;
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--amber);
+    font-variant-numeric: tabular-nums;
+  }
+  .composer-quick {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .key.mini.quick-active {
+    border-color: #8a6420;
+    color: var(--amber);
+    background: #272219;
+  }
 
   /* ---- Stage 7: Payload ID, Sealed Profiles, Cartesian Impedance & Virtual Energy Tank ---- */
   .stage7 { grid-area: stage7; grid-template-rows: none; gap: 8px; padding: 10px 12px; }
@@ -1593,6 +1701,7 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
       <span class="legend">Add</span>
       <select class="field" id="stepType" aria-label="Step type">
         <option value="joint">Joint move</option><option value="line">Straight move</option>
+        <option value="follow_path">Follow Path</option><option value="compliant">Compliant Step (Stage 7)</option>
         <option value="planned">Planned move</option><option value="learned">Learned skill</option>
         <option value="gripper">Gripper</option><option value="count">Count a pattern</option>
         <option value="wait">Wait</option><option value="waitInput">Wait for input</option>
@@ -1601,6 +1710,33 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
         <option value="home">Safe home</option><option value="notify">Call the owner</option>
         <option value="halt">Halt</option><option value="comment">Comment</option>
       </select>
+      <span class="composer-quick" role="group" aria-label="Quick step pickers">
+        <button class="key mini" id="quickFollowPath" type="button">Follow Path</button>
+        <button class="key mini" id="quickCompliant" type="button">Compliant Step</button>
+      </span>
+      <select class="field" id="stepPath" aria-label="Recorded path"></select>
+      <label data-for="followPath"><span class="legend">Scale</span><input class="field" id="stepPathScale" type="number" min="0.1" max="2" step="0.1" value="1.0" aria-label="Path speed scale"><span class="cue">×</span></label>
+      <label data-for="followPath"><span class="legend">Max TCP</span><input class="field" id="stepPathTcp" type="number" min="5" max="1000" step="10" value="120" aria-label="Maximum TCP speed (mm/s)"><span class="cue">mm/s</span></label>
+      <label data-for="followPath"><span class="legend">Blend</span><input class="field" id="stepPathBlend" type="number" min="0" max="50" step="1" value="8" aria-label="Corner blend radius (mm)"><span class="cue">mm</span></label>
+      <label class="stage7-safety" data-for="followPath"><input type="checkbox" id="stepPathApproach" checked><span>Approach</span></label>
+      <div class="mode-keys" id="stepCompPreset" role="group" aria-label="Stage 7 compliance preset">
+        <button class="key latch mode-key" type="button" data-value="peg_in_hole" aria-pressed="true">Peg-in-Hole</button>
+        <button class="key latch mode-key" type="button" data-value="pen_leaf_spring" aria-pressed="false">Leaf-Spring Pen</button>
+        <button class="key latch mode-key" type="button" data-value="chess_placement" aria-pressed="false">Chess Placement</button>
+      </div>
+      <label data-for="compliant"><span class="legend">Δ [X,Y,Z]</span><input class="field" id="stepCompDx" type="number" min="-100" max="100" step="1" value="0" aria-label="Task delta X (mm)"><input class="field" id="stepCompDy" type="number" min="-100" max="100" step="1" value="0" aria-label="Task delta Y (mm)"><input class="field" id="stepCompDz" type="number" min="-100" max="100" step="1" value="-10" aria-label="Task delta Z (mm)"><span class="cue">mm</span></label>
+      <label data-for="compliant"><span class="legend">F_ff Z</span><input class="field" id="stepCompFffZ" type="number" min="-15" max="15" step="0.5" value="-6.0" aria-label="Feedforward force Z (N)"><span class="cue">N</span></label>
+      <label data-for="compliant"><span class="legend">K_z</span><input class="field" id="stepCompKz" type="number" min="0" max="2000" step="10" value="400" aria-label="Z stiffness (N/m)"><span class="cue">N/m</span></label>
+      <label data-for="compliant"><span class="legend">Max Time</span><input class="field" id="stepCompTime" type="number" min="0.2" max="120" step="0.5" value="10" aria-label="Maximum compliant step time (s)"><span class="cue">s</span></label>
+      <label data-for="compliant"><span class="legend">Done</span><select class="field" id="stepCompCond" aria-label="Compliant success condition">
+        <option value="contact_settle">Contact settle</option>
+        <option value="target_reached">Target reached</option>
+        <option value="duration">Hold duration</option>
+      </select></label>
+      <div class="mode-keys" id="stepCompGuard" role="group" aria-label="On guard trip behavior">
+        <button class="key latch mode-key" type="button" data-value="fail" aria-pressed="true">Retryable failure</button>
+        <button class="key latch mode-key" type="button" data-value="fault" aria-pressed="false">Fault</button>
+      </div>
       <select class="field" id="stepSkill" aria-label="Skill, from the brain"></select>
       <div class="mode-keys" id="stepGrip" role="group" aria-label="What the gripper does">
         <button class="key latch mode-key" type="button" data-value="open" aria-pressed="false">Open</button>
@@ -1696,6 +1832,33 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
         </div>
         <span class="cue" id="recordIntoText">to it in the program, after the selected step</span>
       </div>
+    </div>
+    <div class="teach-paths" aria-labelledby="teachPathsHeading">
+      <div class="teach-paths-head">
+        <p class="legend" id="teachPathsHeading">Continuous Freedrive Path</p>
+        <div class="path-pill" id="pathRecPill" data-state="idle" role="status" aria-live="polite">
+          <span class="led"></span>
+          <span id="pathRecPillText">IDLE · Enter freedrive to record</span>
+        </div>
+      </div>
+      <div class="field-row" role="group" aria-label="Record and save a continuous freedrive path">
+        <button class="key small path-rec" id="pathRecToggle" type="button" disabled>
+          <span class="led"></span><span id="pathRecToggleLabel">Record Path</span>
+        </button>
+        <input class="field name" id="pathName" placeholder="path name" aria-label="Recorded path name" spellcheck="false">
+        <label><span class="legend">Simplify</span>
+          <input class="field" id="pathTolMm" type="number" min="0.1" max="20" step="0.1" value="1.5" aria-label="RDP simplification tolerance (mm)">
+          <span class="cue">mm</span>
+        </label>
+        <button class="key small" id="pathSaveKey" type="button" disabled>Save Path</button>
+        <button class="key small" id="pathSaveAddKey" type="button" disabled>Add follow_path to Program</button>
+        <button class="key small" id="pathDiscardKey" type="button" hidden>Discard</button>
+      </div>
+      <div class="path-draft-bar" id="pathDraftBar" hidden aria-live="polite">
+        <span id="pathDraftText">Draft ready.</span>
+        <span class="cue" id="pathDraftClearance"></span>
+      </div>
+      <ul class="well-list saved-paths" id="savedPaths" aria-label="Saved recorded paths" data-empty="No recorded paths yet. Enter freedrive, press Record Path, guide the arm smoothly, then Save Path."></ul>
     </div>
   </section>
 
