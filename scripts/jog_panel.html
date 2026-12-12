@@ -211,8 +211,8 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   .desk {
     display: grid;
     grid-template-columns: minmax(400px, 1fr) minmax(0, 780px);
-    grid-template-areas: "monitor joints" "monitor teach" "monitor stage7" "monitor tool" "monitor program" "monitor cell";
-    grid-template-rows: auto auto auto auto auto 1fr;
+    grid-template-areas: "monitor joints" "monitor teach" "monitor stage7" "monitor toolio" "monitor tool" "monitor program" "monitor cell";
+    grid-template-rows: auto auto auto auto auto auto 1fr;
     gap: 14px;
     padding: 14px 16px;
     align-items: stretch;
@@ -1136,6 +1136,16 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
     border-color: #7c52b5;
     color: #d9bdff;
   }
+  .step-badge.badge-grip {
+    background: #2d220d;
+    border-color: #a67824;
+    color: #f7c96e;
+  }
+  .step-badge.badge-toolio {
+    background: #142334;
+    border-color: #3b74ad;
+    color: #96ccf8;
+  }
   .step-live {
     display: inline-block;
     margin-left: 7px;
@@ -1534,8 +1544,216 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   .stage7-exit-badge[data-tone="warn"] { border-color: #8a6420; background: #2a1f0b; color: #f7c368; }
   .stage7-exit-badge[data-tone="bad"] { border-color: #8c2f26; background: #2b100d; color: var(--alarm); }
 
+  /* ---- Phase 8B: J6 Tool-I/O (TGPIO RS-485 / 24 V) & Motorized Gripper Stack ---- */
+  .toolio { grid-area: toolio; grid-template-rows: none; }
+  .toolio-bank { justify-content: space-between; align-items: center; }
+  .toolio-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--seam);
+    background: var(--well);
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--ink-2);
+  }
+  .toolio-badge[data-state="connected"] { background: #142b1d; border-color: #3c7d55; color: #a6efbf; }
+  .toolio-badge[data-state="connected"] .led { background: var(--green); }
+  .toolio-badge[data-state="unpowered"] { background: #2a1f0b; border-color: #8a6420; color: #f7c368; }
+  .toolio-badge[data-state="unpowered"] .led { background: var(--amber); }
+  .toolio-badge[data-state="standby"] .led { background: #6b7078; }
+  .toolio-bus-tag {
+    font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ink-2);
+    opacity: 0.85;
+  }
+  .toolio-safety {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 11px;
+    border-radius: 4px;
+    border: 1px solid #8c2f26;
+    background: #2b100d;
+    color: #f6c2bc;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .toolio-safety .led { background: var(--alarm); }
+  .toolio-pane { display: grid; gap: 10px; }
+  .toolio-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .toolio-card {
+    display: grid;
+    gap: 7px;
+    padding: 9px 11px;
+    background: #1b1d20;
+    border: 1px solid var(--seam);
+    border-radius: 4px;
+  }
+  .toolio-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px 10px;
+  }
+  .toolio-big { font-size: 18px; font-weight: 700; color: var(--ink); letter-spacing: 0.01em; }
+  .toolio-jaw-well {
+    position: relative;
+    height: 28px;
+    background: var(--well);
+    border: 1px solid var(--seam);
+    border-radius: 3px;
+    box-shadow: inset 0 2px 5px rgb(0 0 0 / 0.55);
+    overflow: hidden;
+  }
+  .toolio-jaw-well[data-state="grasped"] { border-color: #3c7d55; }
+  .toolio-jaw-well[data-state="moving"] { border-color: #8a6420; }
+  .toolio-jaw {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    background: linear-gradient(#535a63, #3a3f47);
+    border: 1px solid #757e8a;
+    border-radius: 2px;
+    transition: width 90ms linear, border-color 120ms var(--ease);
+  }
+  .toolio-jaw.left { left: 3px; border-right: 3px solid var(--tape-2); }
+  .toolio-jaw.right { right: 3px; border-left: 3px solid var(--tape-2); }
+  .toolio-jaw-well[data-state="grasped"] .toolio-jaw.left { border-right-color: var(--green); }
+  .toolio-jaw-well[data-state="grasped"] .toolio-jaw.right { border-left-color: var(--green); }
+  .toolio-jaw-well[data-state="moving"] .toolio-jaw.left { border-right-color: var(--amber); }
+  .toolio-jaw-well[data-state="moving"] .toolio-jaw.right { border-left-color: var(--amber); }
+  .toolio-part-dot {
+    position: absolute;
+    top: 5px;
+    bottom: 5px;
+    left: 50%;
+    width: 14px;
+    transform: translateX(-50%);
+    border-radius: 3px;
+    background: var(--amber);
+    box-shadow: 0 0 8px rgb(242 170 60 / 0.65);
+  }
+  .toolio-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 3px;
+    border: 1px solid var(--seam);
+    background: var(--well);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+  }
+  .toolio-pill[data-state="grasped"], .toolio-pill[data-state="hold"] {
+    background: #142b1d; border-color: #3c7d55; color: #a6efbf;
+  }
+  .toolio-pill[data-state="grasped"] .led, .toolio-pill[data-state="hold"] .led { background: var(--green); }
+  .toolio-pill[data-state="moving"], .toolio-pill[data-state="searching"] {
+    background: #2a1f0b; border-color: #8a6420; color: #f7c368;
+  }
+  .toolio-pill[data-state="moving"] .led, .toolio-pill[data-state="searching"] .led { background: var(--amber); }
+  .toolio-pill[data-state="empty"] { background: #262328; border-color: #6b6472; color: #d5cedc; }
+  .toolio-slider-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 8px;
+  }
+  .toolio-range {
+    width: 100%;
+    accent-color: var(--amber);
+    cursor: pointer;
+  }
+  .toolio-meter-track {
+    position: relative;
+    height: 12px;
+    background: var(--well);
+    border: 1px solid var(--seam);
+    border-radius: 3px;
+    box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.5);
+    overflow: hidden;
+  }
+  .toolio-meter-fill {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    transform: scaleX(0);
+    transform-origin: left;
+    background: var(--tape-2);
+    transition: transform 90ms linear, background-color 120ms var(--ease);
+  }
+  .toolio-meter-track[data-tone="grasped"] .toolio-meter-fill,
+  .toolio-meter-track[data-tone="hold"] .toolio-meter-fill { background: var(--green); }
+  .toolio-meter-track[data-tone="warn"] .toolio-meter-fill,
+  .toolio-meter-track[data-tone="searching"] .toolio-meter-fill { background: var(--amber); }
+  .toolio-presets {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .toolio-preset-key {
+    display: grid;
+    gap: 1px;
+    padding: 7px 8px;
+    text-align: center;
+  }
+  .toolio-preset-key .ptitle { font-size: 12px; font-weight: 700; color: var(--ink); }
+  .toolio-preset-key .psub { font-size: 11px; color: var(--ink-2); }
+  .toolio-preset-key[aria-disabled="true"] { opacity: 0.55; }
+  .toolio-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding-top: 2px;
+  }
+  .toolio-footer-keys { display: flex; flex-wrap: wrap; gap: 6px; }
+  .toolio-key-active.active {
+    border-color: #3c7d55;
+    background: linear-gradient(#214d31, #173623);
+    color: #a6efbf;
+  }
+  .toolio-key-active.active .led { background: var(--green); }
+  .toolio-vac-keys { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .toolio-vac-btn { height: 42px; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .toolio-io-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .toolio-io-btn {
+    height: 34px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .toolio-di-chip {
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    border-radius: 3px;
+    border: 1px solid var(--seam);
+    background: var(--well);
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--ink-2);
+  }
+  .toolio-di-chip[data-on="1"] { border-color: #3c7d55; background: #142b1d; color: #a6efbf; }
+  .toolio-di-chip[data-on="1"] .led { background: var(--green); }
+
   @media (max-width: 1240px) {
-    .desk { grid-template-columns: minmax(0, 1fr); grid-template-areas: "monitor" "joints" "teach" "stage7" "tool" "program" "cell"; grid-template-rows: none; }
+    .desk { grid-template-columns: minmax(0, 1fr); grid-template-areas: "monitor" "joints" "teach" "stage7" "toolio" "tool" "program" "cell"; grid-template-rows: none; }
     /* Short enough that the fader readouts still land in the first screenful of an app side panel. */
     .screen { min-height: 0; height: clamp(300px, 36vh, 500px); }
   }
@@ -1550,7 +1768,8 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   @media (max-width: 640px) {
     .torque-grid { grid-template-columns: 1fr; grid-template-rows: none; grid-auto-flow: row; }
     .stage7-telemetry, .stage7-id-result { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .stage7-presets, .stage7-guards, .stage7-sealed-row { grid-template-columns: 1fr; }
+    .stage7-presets, .stage7-guards, .stage7-sealed-row, .toolio-grid { grid-template-columns: 1fr; }
+    .toolio-presets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 560px) {
     .run-panel { grid-template-columns: minmax(0, 1fr); }
@@ -1707,8 +1926,9 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
       <select class="field" id="stepType" aria-label="Step type">
         <option value="joint">Joint move</option><option value="line">Straight move</option>
         <option value="follow_path">Follow Path</option><option value="compliant">Compliant Step (Stage 7)</option>
+        <option value="grip">Grip (FlxiE2 / FlxiV)</option><option value="tool_io">Tool I/O (TGPIO)</option>
         <option value="planned">Planned move</option><option value="learned">Learned skill</option>
-        <option value="gripper">Gripper</option><option value="count">Count a pattern</option>
+        <option value="gripper">Gripper (Legacy I/O)</option><option value="count">Count a pattern</option>
         <option value="wait">Wait</option><option value="waitInput">Wait for input</option>
         <option value="set">Set output</option><option value="pulse">Pulse output</option>
         <option value="retry">Retry</option><option value="fallback">Fallback</option>
@@ -1718,6 +1938,8 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
       <span class="composer-quick" role="group" aria-label="Quick step pickers">
         <button class="key mini" id="quickFollowPath" type="button">Follow Path</button>
         <button class="key mini" id="quickCompliant" type="button">Compliant Step</button>
+        <button class="key mini" id="quickGrip" type="button">Grip</button>
+        <button class="key mini" id="quickToolIo" type="button">Tool I/O</button>
       </span>
       <select class="field" id="stepPath" aria-label="Recorded path"></select>
       <label data-for="followPath"><span class="legend">Scale</span><input class="field" id="stepPathScale" type="number" min="0.1" max="2" step="0.1" value="1.0" aria-label="Path speed scale"><span class="cue">×</span></label>
@@ -1742,6 +1964,39 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
         <button class="key latch mode-key" type="button" data-value="fail" aria-pressed="true">Retryable failure</button>
         <button class="key latch mode-key" type="button" data-value="fault" aria-pressed="false">Fault</button>
       </div>
+      <div class="mode-keys" id="stepGripDev" role="group" aria-label="Motorized gripper device">
+        <button class="key latch mode-key" type="button" data-value="flxie2" aria-pressed="true">FlxiE2</button>
+        <button class="key latch mode-key" type="button" data-value="flxiv" aria-pressed="false">FlxiV</button>
+      </div>
+      <label data-for="grip"><span class="legend">Action</span><select class="field" id="stepGripAction" aria-label="Grip action">
+        <option value="grasp">Grasp</option>
+        <option value="open">Open</option>
+        <option value="close">Close</option>
+        <option value="suction">Suction ON</option>
+        <option value="release">Release</option>
+      </select></label>
+      <label data-for="gripFlxie2"><span class="legend">Preset</span><select class="field" id="stepGripPreset" aria-label="FlxiE2 preset">
+        <option value="">Custom</option>
+        <option value="open">Open (85 mm)</option>
+        <option value="soft_pinch">Soft Pinch</option>
+        <option value="firm_grasp">Firm Grasp</option>
+        <option value="chess_piece">Chess Piece</option>
+      </select></label>
+      <label data-for="gripFlxie2"><span class="legend">Width</span><input class="field" id="stepGripWidth" type="number" min="0" max="100" step="1" value="22" aria-label="Jaw aperture (mm)"><span class="cue">mm</span></label>
+      <label data-for="gripFlxie2"><span class="legend">Force</span><input class="field" id="stepGripForce" type="number" min="0.1" max="2.5" step="0.05" value="0.65" aria-label="Current limit (A)"><span class="cue">A</span></label>
+      <label data-for="grip"><span class="legend">Timeout</span><input class="field" id="stepGripTimeout" type="number" min="0.2" max="30" step="0.5" value="3.0" aria-label="Grip timeout (s)"><span class="cue">s</span></label>
+      <label class="stage7-safety" data-for="grip"><input type="checkbox" id="stepGripExpect" checked><span>Verify grasp</span></label>
+      <select class="field" id="stepToolIoAction" aria-label="Tool I/O action">
+        <option value="set_pin">Set TGPIO DO Pin</option>
+        <option value="wait_pin">Wait TGPIO DI Pin</option>
+        <option value="rail_24v">24 V Tool Rail</option>
+      </select>
+      <label data-for="toolIo"><span class="legend">Pin</span><input class="field bit" id="stepToolIoPin" type="number" min="0" max="15" step="1" value="0" aria-label="TGPIO pin number (0 to 15)"></label>
+      <label data-for="toolIo"><span class="legend">State</span><select class="field" id="stepToolIoVal" aria-label="TGPIO state value">
+        <option value="1">ON (1)</option>
+        <option value="0">OFF (0)</option>
+      </select></label>
+      <label data-for="toolIo"><span class="legend">Timeout</span><input class="field" id="stepToolIoTimeout" type="number" min="0.1" max="300" step="0.5" value="5.0" aria-label="TGPIO input wait timeout (s)"><span class="cue">s</span></label>
       <select class="field" id="stepSkill" aria-label="Skill, from the brain"></select>
       <div class="mode-keys" id="stepGrip" role="group" aria-label="What the gripper does">
         <button class="key latch mode-key" type="button" data-value="open" aria-pressed="false">Open</button>
@@ -2054,6 +2309,147 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
         <span>Contact Fz: <b id="stageSevenContactForce">0.0 N</b></span>
         <span>Entries / Exits: <b id="stageSevenCycleCounts">0 / 0</b></span>
         <span>Last exit: <span class="stage7-exit-badge" id="stageSevenExitReason" data-tone="idle">none</span></span>
+      </div>
+    </div>
+  </section>
+
+  <section class="section toolio" id="toolIoSection" aria-labelledby="toolIoTitle">
+    <div class="bank toolio-bank">
+      <h2 id="toolIoTitle">Tool I/O &amp; Gripper</h2>
+      <div class="mode-keys" id="toolIoSelect" role="group" aria-label="Active J6 tool head">
+        <button class="key latch mode-key" type="button" data-tool="flxie2" aria-pressed="true">FlxiE2 Parallel</button>
+        <button class="key latch mode-key" type="button" data-tool="flxiv" aria-pressed="false">FlxiV Vacuum</button>
+        <button class="key latch mode-key" type="button" data-tool="tgpio" aria-pressed="false">TGPIO 24V / Digital</button>
+      </div>
+      <div class="toolio-badge" id="toolIoBadge" data-state="standby" role="status" aria-live="polite">
+        <span class="led"></span>
+        <span id="toolIoBadgeText">Standby</span>
+        <span class="toolio-bus-tag">/dev/ttyUT1 · L2</span>
+      </div>
+    </div>
+
+    <div class="toolio-safety" id="toolIoSafetyBanner" role="alert" hidden>
+      <span class="led"></span>
+      <span id="toolIoSafetyText">Arm halted — actuator energization blocked. Safe Open / Release remains active.</span>
+    </div>
+
+    <!-- Pane 1: FlxiE2 Parallel Motorized Gripper (ID 101) -->
+    <div class="toolio-pane" id="toolIoPaneFlxie2">
+      <div class="toolio-grid">
+        <div class="toolio-card">
+          <div class="toolio-card-head">
+            <span class="legend">Jaw Aperture (0–100 mm)</span>
+            <span class="toolio-pill" id="flxie2GraspPill" data-state="idle"><span class="led"></span><span id="flxie2GraspText">Open / Ready</span></span>
+          </div>
+          <div class="toolio-jaw-well" id="flxie2JawWell" data-state="open" aria-label="Parallel jaw aperture graphic">
+            <span class="toolio-jaw left" id="flxie2JawLeft"></span>
+            <span class="toolio-part-dot" id="flxie2PartDot" hidden></span>
+            <span class="toolio-jaw right" id="flxie2JawRight"></span>
+          </div>
+          <div class="toolio-card-head">
+            <output class="toolio-big" id="flxie2PosReadout">85.0 mm</output>
+            <span class="cue" id="flxie2TargetReadout">Target 85.0 mm</span>
+          </div>
+          <div class="toolio-slider-row">
+            <input class="toolio-range" id="flxie2WidthSlider" type="range" min="0" max="100" step="0.5" value="85" aria-label="FlxiE2 aperture slider (mm)">
+            <input class="field" id="flxie2WidthInput" type="number" min="0" max="100" step="0.5" value="85.0" aria-label="FlxiE2 aperture input (mm)">
+            <button class="key small" id="flxie2MoveBtn" type="button">Move Jaws</button>
+          </div>
+        </div>
+
+        <div class="toolio-card">
+          <div class="toolio-card-head">
+            <span class="legend">Grip Force &amp; Motor Current</span>
+            <output class="cue" id="flxie2ForceVal">1.50 A</output>
+          </div>
+          <input class="toolio-range" id="flxie2ForceSlider" type="range" min="0.1" max="2.5" step="0.05" value="1.5" aria-label="FlxiE2 force current limit (A)">
+          <div class="toolio-card-head">
+            <span class="legend">Live Current / Est. Force</span>
+            <output class="toolio-big" id="flxie2CurrReadout">0.00 A · 0.0 N</output>
+          </div>
+          <div class="toolio-meter-track" id="flxie2CurrTrack" data-tone="ok" role="meter" aria-label="FlxiE2 motor current" aria-valuemin="0" aria-valuemax="2.5" aria-valuenow="0">
+            <span class="toolio-meter-fill" id="flxie2CurrBar"></span>
+          </div>
+          <span class="cue" id="flxie2MetaReadout">24.0 V · Mode Position · Err 0</span>
+        </div>
+      </div>
+
+      <div class="toolio-presets" id="flxie2Presets" role="group" aria-label="FlxiE2 quick presets">
+        <button class="key toolio-preset-key" type="button" data-preset="open"><span class="ptitle">Open</span><span class="psub">85 mm · Safe</span></button>
+        <button class="key toolio-preset-key" type="button" data-preset="soft_pinch"><span class="ptitle">Soft Pinch</span><span class="psub">12 mm · 0.45 A</span></button>
+        <button class="key toolio-preset-key" type="button" data-preset="firm_grasp"><span class="ptitle">Firm Grasp</span><span class="psub">0 mm · 1.50 A</span></button>
+        <button class="key toolio-preset-key" type="button" data-preset="chess_piece"><span class="ptitle">Chess Piece</span><span class="psub">22 mm · 0.65 A</span></button>
+      </div>
+
+      <div class="toolio-footer">
+        <span class="cue">RS-485 ID 101 · 16-pin J6 Pogo Window</span>
+        <div class="toolio-footer-keys">
+          <button class="key small toolio-key-active" id="flxie2UnlockBtn" type="button">Unlock Jaws</button>
+          <button class="key small" id="flxie2DisableBtn" type="button">Disable</button>
+          <button class="key small" id="flxie2ResetErr" type="button">Reset Error</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pane 2: FlxiV Vacuum Gripper (ID 102) -->
+    <div class="toolio-pane" id="toolIoPaneFlxiv" hidden>
+      <div class="toolio-vac-keys" role="group" aria-label="FlxiV vacuum controls">
+        <button class="key toolio-vac-btn toolio-key-active" id="flxivSuctionBtn" type="button" aria-pressed="false"><span class="led"></span><span>Suction ON</span></button>
+        <button class="key toolio-vac-btn" id="flxivReleaseBtn" type="button">Release / Vent</button>
+      </div>
+      <div class="toolio-card">
+        <div class="toolio-card-head">
+          <span class="legend">Vacuum Pressure &amp; Seal State</span>
+          <span class="toolio-pill" id="flxivHoldPill" data-state="released"><span class="led"></span><span id="flxivHoldText">Released</span></span>
+        </div>
+        <div class="toolio-card-head">
+          <output class="toolio-big" id="flxivPressureVal">0.0 kPa · 0%</output>
+          <span class="cue" id="flxivMetaReadout">ID 102 · State released · Err 0</span>
+        </div>
+        <div class="toolio-meter-track" id="flxivVacTrack" data-tone="idle" role="meter" aria-label="Vacuum seal percent" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <span class="toolio-meter-fill" id="flxivVacBar"></span>
+        </div>
+      </div>
+      <div class="toolio-footer">
+        <span class="cue">RS-485 ID 102 · Safe Release active during STOP/E-stop</span>
+        <div class="toolio-footer-keys">
+          <button class="key small" id="flxivResetErr" type="button">Reset Error</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pane 3: TGPIO 24 V Power Rail & Digital I/O (ID 1) -->
+    <div class="toolio-pane" id="toolIoPaneTgpio" hidden>
+      <div class="toolio-card">
+        <div class="toolio-card-head">
+          <span class="legend">J6 24 V Switched Tool Power Rail (FUNCTRL 0x10)</span>
+          <output class="toolio-big" id="tgpioRailReadout">24.05 V · 0.18 A</output>
+        </div>
+        <div class="toolio-footer">
+          <button class="key small toolio-key-active" id="tgpioRailToggle" type="button" aria-pressed="true"><span class="led"></span><span id="tgpioRailLabel">24 V Rail ON</span></button>
+          <span class="cue" id="tgpioMetaReadout">IN 0x00 · OUT 0x00 · Err 0</span>
+          <button class="key small" id="tgpioResetErr" type="button">Reset Error</button>
+        </div>
+      </div>
+      <div class="toolio-grid">
+        <div class="toolio-card">
+          <span class="legend">Digital Outputs (DO0–DO3)</span>
+          <div class="toolio-io-grid" role="group" aria-label="TGPIO digital outputs">
+            <button class="key toolio-io-btn toolio-key-active" id="tgpioDo0" type="button" aria-pressed="false"><span class="led"></span><span>DO0</span></button>
+            <button class="key toolio-io-btn toolio-key-active" id="tgpioDo1" type="button" aria-pressed="false"><span class="led"></span><span>DO1</span></button>
+            <button class="key toolio-io-btn toolio-key-active" id="tgpioDo2" type="button" aria-pressed="false"><span class="led"></span><span>DO2</span></button>
+            <button class="key toolio-io-btn toolio-key-active" id="tgpioDo3" type="button" aria-pressed="false"><span class="led"></span><span>DO3</span></button>
+          </div>
+        </div>
+        <div class="toolio-card">
+          <span class="legend">Digital Inputs (DI0–DI3)</span>
+          <div class="toolio-io-grid" aria-label="TGPIO digital inputs">
+            <div class="toolio-di-chip" id="tgpioDi0" data-on="0"><span class="led"></span><span>DI0</span></div>
+            <div class="toolio-di-chip" id="tgpioDi1" data-on="0"><span class="led"></span><span>DI1</span></div>
+            <div class="toolio-di-chip" id="tgpioDi2" data-on="0"><span class="led"></span><span>DI2</span></div>
+            <div class="toolio-di-chip" id="tgpioDi3" data-on="0"><span class="led"></span><span>DI3</span></div>
+          </div>
+        </div>
       </div>
     </div>
   </section>
@@ -3230,6 +3626,7 @@ function render() {
   const shownPlan = fader ? fader.plan : plan;
   if (view) {
     if (live) view.setActual(s.joints);
+    if (s && s.tool_io && view.setToolIo) view.setToolIo(s.tool_io);
     view.setGoal(jointGoal);
     planCheck = view.setPlan(shownPlan);
   } else {
@@ -3438,6 +3835,14 @@ const jogPanel = window.jogPanel = {
       try { listen(status); } catch (e) { console.error(e); }
     }
   },
+  applyToolIo(tio) {
+    if (!status || !tio) return;
+    status = {...status, tool_io: tio};
+    render();
+    for (const listen of jogPanel.listeners) {
+      try { listen(status); } catch (e) { console.error(e); }
+    }
+  },
 };
 
 syncDragMode();
@@ -3446,5 +3851,6 @@ poll();
 </script>
 <script type="module" src="/web/featureset.js"></script>
 <script type="module" src="/web/stage7.js"></script>
+<script type="module" src="/web/tool_io.js"></script>
 </body>
 </html>
