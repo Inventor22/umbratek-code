@@ -51,6 +51,7 @@ arm where it is at that instant, on Windows as elsewhere. serve() and run() let 
 (the twin, brain/twin, does); an Arm can also run on a virtual clock (Arm(a, now=...)), ticked by its owner.
 """
 import argparse
+from http.server import BaseHTTPRequestHandler
 import json
 import math
 import os
@@ -63,6 +64,8 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "ut_sdk_python", "utapi"))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import loopback_http  # noqa: E402
+import stage7 as stage7mod  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import crc16  # noqa: E402
 import motion_profile  # noqa: E402
@@ -478,6 +481,13 @@ class Arm:
             getattr(a, "physics_profile", "default"),
             cogging=False if getattr(a, "no_cogging", False) else None,
         )
+        self.stage7 = None
+        if getattr(a, "stage7", False):
+            def _apply_s7_payload(mass_kg, com_mm):
+                self.config["payload"] = [float(mass_kg), float(com_mm[0]), float(com_mm[1]), float(com_mm[2])]
+            self.stage7 = stage7mod.Stage7SimEngine(on_payload_applied=_apply_s7_payload)
+            if self.config["teach_sens"] == 0 and a.teach_sens == 0:
+                self.config["teach_sens"] = 100
 
     # -- state ----------------------------------------------------------------------------------------------
     def queued(self):
@@ -620,6 +630,8 @@ class Arm:
     def tick(self, now, dt):
         with self.lock:
             self._grippers(now)
+            if self.stage7 is not None:
+                self.stage7.tick(now)
             q_before = list(self.q) if self.current is None else self.joints_at(now - dt)
             if self.hand is not None:
                 self.q = self.joints_at(now)
@@ -743,6 +755,11 @@ class Arm:
                  0x50: lambda: struct.pack(">6f", *self.pose(self.target_with(q))),
                  0x51: lambda: struct.pack(f">{AXIS}f", *self.target_with(q)),
                  0x6E: lambda: self.gpio_reply(data, self.inputs), 0x6F: lambda: self.gpio_reply(data, self.outputs)}
+        if cmd == 0x60 and self.stage7 is not None and len(data) == 3:
+            line, dev_id, reg = data[0], data[1], data[2]
+            if line == 92 and 1 <= dev_id <= AXIS and reg == 0x20:
+                active = (self.mode == 2 and self.stage7.payload_verified) or self.stage7.impedance_active
+                return bytes([0, 3 if active else 1])
         return reads[cmd]() if cmd in reads else None
 
     def target_with(self, q):
@@ -769,6 +786,15 @@ class Arm:
             # ready, then mode 2.
             mode = data[0]
             if mode == 2 and self.mode != 2:
+                if self.stage7 is not None and not self.stage7.payload_verified:
+                    log("Stage 7 teach mode refused: payload profile is unverified (raw 0x45 lockout)")
+                    return bytes([0xEE, cmd, 29])
+                if self.stage7 is not None and self.stage7.impedance_active:
+                    log("Stage 7 teach mode refused: Cartesian impedance is active")
+                    return bytes([0xEE, cmd, 29])
+                if self.stage7 is not None and self.config["teach_sens"] == 0:
+                    log("Stage 7 teach mode refused: TEACH_SENS is 0%")
+                    return bytes([0xEE, cmd, 29])
                 if self.current is not None or self.status in (1, 3):
                     log("teach mode refused while moving")
                 elif self.status == 4:
@@ -779,13 +805,17 @@ class Arm:
                 elif self.enable != FULL_MASK:
                     log("teach mode ignored: motors off")  # unverified: Umbratek's dashboard asks for all of them on
                 else:
-                    self.mode, self.status = 2, 1  # the real arm reports freedrive as moving (state 1)
+                    self.mode, self.status = 2, (2 if self.stage7 is not None else 1)
                     log("motion mode 0 -> 2: freedrive")
             elif mode != 2 and self.mode == 2:
-                # Leaving teach mode, whether free or stopped, switches the motors off onto the brakes.
                 self.mode = mode
-                self.motors_off(FULL_MASK, now)
-                log(f"motion mode 2 -> {mode}: motors off")
+                if self.stage7 is not None:
+                    self.status = 2  # Stage 5/6/7 clean exit to armed-hold without dropping brakes
+                    log(f"motion mode 2 -> {mode}: armed-hold (Stage 7)")
+                else:
+                    # Leaving teach mode, whether free or stopped, switches the motors off onto the brakes.
+                    self.motors_off(FULL_MASK, now)
+                    log(f"motion mode 2 -> {mode}: motors off")
             elif mode != self.mode:
                 log(f"motion mode {self.mode} -> {mode}")
                 self.mode = mode
@@ -827,8 +857,17 @@ class Arm:
                 log("stop ignored (fault injection)")
             elif v == 4:
                 self.halt(now)
-                self.status, self.phantom_queued, self.hand = 4, 0, None  # stopped: the arm holds, even in freedrive
-                self.queue.clear()
+                if self.stage7 is not None:
+                    exited_imp = self.stage7.on_stop("impedance_operator_stop")
+                    was_fd = self.mode == 2
+                    self.mode = 0
+                    self.phantom_queued, self.hand = 0, None
+                    self.queue.clear()
+                    # Stage 5/6/7: STOP from impedance/freedrive returns cleanly to armed-hold without brake drop.
+                    self.status = 2 if (exited_imp or was_fd) and self.enable == FULL_MASK and not self.err else 4
+                else:
+                    self.status, self.phantom_queued, self.hand = 4, 0, None  # stopped: the arm holds, even in freedrive
+                    self.queue.clear()
             return b""
         if cmd == 0x26:
             return b""
@@ -860,6 +899,9 @@ class Arm:
             name, n = floats[cmd]
             vals = list(struct.unpack(f">{n}f", data[:4 * n]))
             self.config[name] = vals[0] if n == 1 else vals
+            if cmd == 0x45 and self.stage7 is not None:
+                self.stage7.on_raw_load_param(vals[0], vals[1:4])
+                log(f"Stage 7 raw LOAD_PARAM (0x45) {vals[0]:.3f} kg -> payload profile marked UNVERIFIED")
             if cmd == 0x45 and self.a.payload_stops and self.status != 4:  # --payload-stops: as the teach sensitivity
                 self.halt(now)
                 self.status, self.phantom_queued, self.hand = 4, 0, None
@@ -870,6 +912,11 @@ class Arm:
             return b"\x00\x00\x00\x00" if n == 1 else b""
         if cmd in (0x47, 0x48):
             self.config["collis_sens" if cmd == 0x47 else "teach_sens"] = data[0]
+            if cmd == 0x48 and self.stage7 is not None:
+                if data[0] == 0 and self.mode == 2:
+                    self.mode = 0
+                    self.status = 2
+                return b""
             if cmd == 0x48 and self.status != 4:  # as on the arm (2026-10-21): the write stops it
                 self.halt(now)
                 self.status, self.phantom_queued, self.hand = 4, 0, None
@@ -972,7 +1019,41 @@ class Arm:
                         self.current.samples = [[a + b for a, b in zip(s, delta)] for s in self.current.samples]
                 log(f"nudged by [{' '.join(f'{v:.2f}' for v in request['joints'])}] deg")
                 return {"ok": True}
+            if what == "stage7_rpc" and self.stage7 is not None:
+                return self.handle_stage7_rpc(request.get("op"), request.get("params") or {})
+            if what == "stage7_event" and self.stage7 is not None:
+                try:
+                    return self.stage7.inject_event(request)
+                except (stage7mod.Stage7ValidationError, stage7mod.Stage7RefusalError) as e:
+                    return {"ok": False, "message": str(e)}
             return {"ok": False, "why": f"unknown command {what!r}"}
+
+    def handle_stage7_rpc(self, op, params):
+        if self.stage7 is None:
+            return {"ok": False, "message": "Stage 7 is not enabled on this simulator (start with --stage7)."}
+        with self.lock:
+            enabled = (self.enable == FULL_MASK)
+            err = self.err
+            moving = (self.current is not None or self.status in (1, 3))
+            freedrive = (self.mode == 2 and self.status != 4 and not self.err)
+            if op == "stage4a_status":
+                comm = self.stage7.commission()
+                comm["torque_mode_active"] = bool((freedrive and self.stage7.payload_verified) or self.stage7.impedance_active)
+                comm["torque_mode_axis_mask"] = FULL_MASK if comm["torque_mode_active"] else 0
+                comm["teach_sens"] = int(self.config["teach_sens"])
+                comm["tcp_control_granted"] = True
+                return {"ok": True, "commission": comm, "stage7": self.stage7.snapshot(include_catalog=False)}
+        try:
+            return self.stage7.handle_rpc(
+                op,
+                params,
+                arm_enabled=enabled,
+                arm_err=err,
+                arm_moving=moving,
+                arm_freedrive=freedrive,
+            )
+        except (stage7mod.Stage7ValidationError, stage7mod.Stage7RefusalError) as e:
+            return {"ok": False, "message": str(e)}
 
     def estop(self, now):
         self.q = self.joints_at(now)
@@ -1021,7 +1102,7 @@ def serve_cmd(conn, arm):
                     return
 
 
-def serve_report(conn, arm):
+def serve_report(conn, arm, period_s=0.1):
     with arm.lock:
         arm.report_connections += 1
         if arm.report_connections == arm.a.drift_on_connect:
@@ -1046,9 +1127,48 @@ def serve_report(conn, arm):
                                         arm.enable, arm.err, arm.warn, arm.queued())
                     frame += struct.pack(f"<{AXIS}f6f{AXIS}f", *joints, *pose, *arm.tau(q))
                 conn.sendall(frame)
-                next_at = next_tick(next_at, 0.1)
+                next_at = next_tick(next_at, period_s)
         except OSError:
             pass
+
+
+def serve_report100(conn, arm):
+    serve_report(conn, arm, period_s=0.01)
+
+
+def serve_stage7_http(host, port, arm):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, code, payload):
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            return self._send(200, arm.handle_stage7_rpc("stage4a_status", {}))
+
+        def do_POST(self):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+            except ValueError:
+                return self._send(400, {"ok": False, "message": "Invalid JSON body."})
+            if not isinstance(body, dict):
+                return self._send(400, {"ok": False, "message": "JSON object required."})
+            op = body.get("op")
+            params = {k: v for k, v in body.items() if k != "op"}
+            reply = arm.handle_stage7_rpc(op, params)
+            return self._send(200, reply)
+
+    srv = loopback_http.Server((host, port), Handler)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    return srv
 
 
 def serve_config(conn, arm):
@@ -1135,6 +1255,11 @@ def make_parser():
                    help="torque/dynamics physics profile: 'default' (legacy REST_TAU) or 's8c-real-arm-v1'")
     p.add_argument("--no-cogging", action="store_true",
                    help="disable 10x PMSM cogging ripple on J3..J6 when using a calibrated physics profile")
+    p.add_argument("--stage7", action="store_true",
+                   help="enable Stage 7 Payload ID, sealed-profile lockout, Cartesian impedance, 100 Hz report (30002), "
+                        "and native JSON-RPC HTTP endpoint")
+    p.add_argument("--stage7-port", type=int, default=30098,
+                   help="Stage 7 native JSON-RPC HTTP port when --stage7 is set (default 30098)")
     p.add_argument("--multi-client", action="store_true",
                    help="serve several command connections at once (the real controller serves one)")
     p.add_argument("--no-report", action="store_true", help="do not serve port 30001")
@@ -1176,11 +1301,18 @@ def serve(a, now=None):
     ports = [(502, serve_cmd, not a.multi_client, 0)]
     if not a.no_report:
         ports.append((30001, serve_report, False, a.report_clients))
+        if getattr(a, "stage7", False):
+            ports.append((30002, serve_report100, False, a.report_clients))
     ports += [(30003, serve_config, False, 0), (CONTROL_PORT, serve_control, False, 0)]
     bound = [(bind(a.host, port), handler, single, limit) for port, handler, single, limit in ports]
     for srv, handler, single, limit in bound:
         threading.Thread(target=listen, args=(srv, handler, arm, single, limit), daemon=True).start()
-    log(f"listening on {a.host}:502{'' if a.no_report else ', :30001'}, :30003 and control :{CONTROL_PORT} ({vars(a)})")
+    s7_note = ""
+    if getattr(a, "stage7", False):
+        s7_port = getattr(a, "stage7_port", 30098)
+        arm.stage7_http = serve_stage7_http(a.host, s7_port, arm)
+        s7_note = f", :30002 (100Hz), stage7 http://{a.host}:{s7_port}/rpc"
+    log(f"listening on {a.host}:502{'' if a.no_report else ', :30001'}, :30003 and control :{CONTROL_PORT}{s7_note} ({vars(a)})")
     return arm
 
 

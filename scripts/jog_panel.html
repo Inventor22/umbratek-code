@@ -124,11 +124,13 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   .policy .led[data-on="held"] { background: var(--amber); }
   .mode-summary .led[data-mode="position_hold"] { background: var(--green); }
   .mode-summary .led[data-mode="position_freedrive"],
-  .mode-summary .led[data-mode="native_torque"] { background: var(--amber); }
+  .mode-summary .led[data-mode="native_torque"],
+  .mode-summary .led[data-mode="cartesian_impedance"] { background: var(--amber); }
   .mode-summary .led[data-mode="stopped"],
   .mode-summary .led[data-mode="fault"] { background: var(--alarm); }
   .mode-summary[data-mode="position_freedrive"],
-  .mode-summary[data-mode="native_torque"] { color: var(--amber); font-weight: 600; }
+  .mode-summary[data-mode="native_torque"],
+  .mode-summary[data-mode="cartesian_impedance"] { color: var(--amber); font-weight: 600; }
   .mode-summary[data-mode="fault"] { color: var(--alarm); font-weight: 600; }
 
   .readout-window {
@@ -209,8 +211,8 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   .desk {
     display: grid;
     grid-template-columns: minmax(400px, 1fr) minmax(0, 780px);
-    grid-template-areas: "monitor joints" "monitor teach" "monitor tool" "monitor program" "monitor cell";
-    grid-template-rows: auto auto auto auto 1fr;
+    grid-template-areas: "monitor joints" "monitor teach" "monitor stage7" "monitor tool" "monitor program" "monitor cell";
+    grid-template-rows: auto auto auto auto auto 1fr;
     gap: 14px;
     padding: 14px 16px;
     align-items: stretch;
@@ -824,10 +826,14 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   .mode-badge[data-mode="position_freedrive"] .led { background: var(--amber); }
   .mode-badge[data-mode="position_freedrive"] .mode-badge-title { color: #f7c368; }
   .mode-badge[data-mode="position_freedrive"] .mode-badge-meta { color: #e8d4ad; }
-  .mode-badge[data-mode="native_torque"] { background: var(--amber); border-color: #ffd08a; }
-  .mode-badge[data-mode="native_torque"] .led { background: var(--amber-ink); }
-  .mode-badge[data-mode="native_torque"] .mode-badge-title { color: var(--amber-ink); }
-  .mode-badge[data-mode="native_torque"] .mode-badge-meta { color: #2e1e06; }
+  .mode-badge[data-mode="native_torque"],
+  .mode-badge[data-mode="cartesian_impedance"] { background: var(--amber); border-color: #ffd08a; }
+  .mode-badge[data-mode="native_torque"] .led,
+  .mode-badge[data-mode="cartesian_impedance"] .led { background: var(--amber-ink); }
+  .mode-badge[data-mode="native_torque"] .mode-badge-title,
+  .mode-badge[data-mode="cartesian_impedance"] .mode-badge-title { color: var(--amber-ink); }
+  .mode-badge[data-mode="native_torque"] .mode-badge-meta,
+  .mode-badge[data-mode="cartesian_impedance"] .mode-badge-meta { color: #2e1e06; }
   .mode-badge[data-mode="stopped"],
   .mode-badge[data-mode="fault"] { background: #2b100d; border-color: #8c2f26; }
   .mode-badge[data-mode="stopped"] .led,
@@ -1036,8 +1042,387 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
     border-top: 1px solid var(--seam);
   }
 
+  /* ---- Stage 7: Payload ID, Sealed Profiles, Cartesian Impedance & Virtual Energy Tank ---- */
+  .stage7 { grid-area: stage7; grid-template-rows: none; gap: 8px; padding: 10px 12px; }
+  .stage7-bank { justify-content: space-between; }
+  .stage7-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 11px;
+    border-radius: 4px;
+    border: 1px solid var(--seam);
+    background: var(--well);
+    box-shadow: inset 0 2px 5px rgb(0 0 0 / 0.45);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+  }
+  .stage7-pill[data-state="verified"] { background: #1a4a2d; border-color: #4f9c6b; color: #a6efbf; }
+  .stage7-pill[data-state="verified"] .led { background: var(--green); }
+  .stage7-pill[data-state="unverified"] { background: #2b100d; border-color: #8c2f26; color: var(--alarm); }
+  .stage7-pill[data-state="unverified"] .led { background: var(--alarm); }
+  .stage7-pill[data-state="unavailable"] { background: var(--well); border-color: var(--seam); color: var(--ink-2); }
+  .stage7-pill[data-state="unavailable"] .led { background: #6b7078; }
+
+  .stage7-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    background: #1b1d20;
+    border: 1px solid var(--seam);
+    border-radius: 4px;
+    font-size: 13px;
+    color: var(--ink-2);
+  }
+  .stage7-block {
+    display: grid;
+    gap: 7px;
+    padding-top: 8px;
+    border-top: 1px solid var(--seam);
+  }
+  .stage7-block-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+  }
+  .stage7-telemetry {
+    display: grid;
+    grid-template-columns: minmax(92px, 0.72fr) minmax(195px, 1.48fr) minmax(115px, 0.92fr) minmax(136px, 1.08fr);
+    gap: 8px;
+  }
+  .stage7-tile {
+    display: grid;
+    gap: 2px;
+    padding: 6px 9px;
+    background: var(--well);
+    border: 1px solid var(--seam);
+    border-radius: 4px;
+    box-shadow: inset 0 2px 5px rgb(0 0 0 / 0.45);
+    min-width: 0;
+  }
+  .stage7-tile .legend { font-size: 10px; }
+  .stage7-tile-val {
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .stage7-tile-val.mono { font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace; font-size: 12px; }
+  .stage7-tile-val.verified { color: #a6efbf; }
+  .stage7-tile-val.locked { color: var(--alarm); }
+  .no-caps { text-transform: none; letter-spacing: 0.03em; }
+
+  .stage7-sealed-row {
+    display: grid;
+    grid-template-columns: minmax(140px, 1.2fr) minmax(160px, 1.3fr) auto;
+    gap: 8px;
+    align-items: center;
+  }
+  .stage7-sealed-row .field { width: 100%; }
+  .stage7-safety {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--ink);
+    cursor: pointer;
+    user-select: none;
+  }
+  .stage7-safety input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    accent-color: var(--amber);
+    cursor: pointer;
+    margin: 0;
+  }
+  .stage7-progress {
+    display: grid;
+    gap: 4px;
+    padding: 7px 10px;
+    background: #1b1d20;
+    border: 1px solid var(--seam);
+    border-radius: 4px;
+  }
+  .stage7-progress-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--ink-2); }
+  .stage7-progress-track {
+    position: relative;
+    height: 8px;
+    background: var(--well);
+    border: 1px solid var(--seam);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .stage7-progress-fill {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    transform: scaleX(0);
+    transform-origin: left;
+    background: var(--amber);
+    transition: transform 140ms var(--ease), background-color 140ms var(--ease);
+  }
+  .stage7-progress[data-done="1"] .stage7-progress-fill { background: var(--green); }
+  .stage7-id-result {
+    display: grid;
+    grid-template-columns: minmax(140px, 1.15fr) minmax(175px, 1.35fr) minmax(90px, 0.75fr) minmax(95px, 0.85fr);
+    gap: 8px;
+    padding: 6px 10px;
+    background: #14261c;
+    border: 1px solid #3c7d55;
+    border-radius: 4px;
+    font-size: 12px;
+  }
+  .stage7-id-result .kv { display: grid; gap: 1px; min-width: 0; }
+  .stage7-id-result .kv span { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: #a9d8b8; }
+  .stage7-id-result .kv span.no-caps { text-transform: none; letter-spacing: 0.03em; font-weight: 600; }
+  .stage7-id-result .kv strong { font-size: 13px; color: #e2f8e9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .stage7-presets {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .stage7-preset {
+    display: grid;
+    align-content: start;
+    justify-items: start;
+    gap: 3px;
+    padding: 7px 9px;
+    text-align: left;
+    background: #1b1d20;
+    border: 1px solid var(--seam);
+    border-radius: 4px;
+    box-shadow: 0 2px 0 #0b0c0d;
+    cursor: pointer;
+    transition: border-color 120ms var(--ease), background-color 120ms var(--ease), box-shadow 120ms var(--ease);
+  }
+  .stage7-preset:hover:not(:disabled) { background: #26292e; border-color: var(--cap-edge); }
+  .stage7-preset.selected {
+    background: #272219;
+    border-color: #8a6420;
+    box-shadow: inset 0 3px 0 var(--amber), 0 2px 0 #0b0c0d;
+  }
+  .stage7-preset-title { font-size: 13px; font-weight: 700; color: var(--ink); }
+  .stage7-preset.selected .stage7-preset-title { color: var(--amber); }
+  .stage7-preset-meta { font-size: 11px; color: var(--ink-2); line-height: 1.35; }
+  .stage7-spec-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    padding: 6px 10px;
+    background: var(--well);
+    border: 1px solid var(--seam);
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+  .stage7-spec-strip b { color: var(--ink); font-weight: 650; }
+
+  .stage7-imp-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+  }
+  .stage7-imp-toggle {
+    min-width: 196px;
+    padding: 8px 14px;
+    align-content: center;
+    gap: 2px;
+  }
+  .stage7-imp-toggle .label { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; }
+  .stage7-imp-toggle .sub { font-size: 11px; color: var(--ink-2); letter-spacing: 0.02em; }
+  .stage7-imp-toggle.active { border-color: #8a6420; background: linear-gradient(#3c2c12, #2a1f0b); }
+  .stage7-imp-toggle.active .label { color: var(--amber); }
+  .stage7-imp-toggle.active .label .led { background: var(--amber); }
+  .stage7-imp-toggle.active .sub { color: #e8d4ad; }
+
+  /* Ferraguti-Secchi Virtual Energy Tank Gauge */
+  .stage7-tank-card {
+    display: grid;
+    gap: 5px;
+    padding: 7px 10px;
+    background: #1b1d20;
+    border: 1px solid var(--seam);
+    border-radius: 4px;
+  }
+  .stage7-tank-card[data-zone="soft"] { border-color: #8a6420; }
+  .stage7-tank-card[data-zone="min"] { border-color: #8c2f26; }
+  .stage7-tank-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px 12px;
+  }
+  .stage7-tank-nums { display: inline-flex; align-items: baseline; gap: 12px; font-size: 13px; font-weight: 650; }
+  .stage7-tank-card[data-zone="ok"] .stage7-tank-energy { color: #a6efbf; }
+  .stage7-tank-card[data-zone="soft"] .stage7-tank-energy { color: var(--amber); }
+  .stage7-tank-card[data-zone="min"] .stage7-tank-energy { color: var(--alarm); }
+  .stage7-tank-track {
+    position: relative;
+    height: 16px;
+    background: var(--well);
+    border: 1px solid var(--seam);
+    border-radius: 3px;
+    box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.55);
+    overflow: hidden;
+  }
+  .stage7-tank-zone-min {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    background: rgb(214 58 47 / 0.25);
+    border-right: 2px solid var(--alarm);
+    z-index: 2;
+    pointer-events: none;
+  }
+  .stage7-tank-zone-soft {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: rgb(242 170 60 / 0.16);
+    border-right: 2px solid var(--amber);
+    z-index: 2;
+    pointer-events: none;
+  }
+  .stage7-tank-fill {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    transform: scaleX(0);
+    transform-origin: left;
+    background: var(--green);
+    transition: transform 90ms linear, background-color 140ms var(--ease);
+  }
+  .stage7-tank-card[data-zone="soft"] .stage7-tank-fill { background: var(--amber); }
+  .stage7-tank-card[data-zone="min"] .stage7-tank-fill { background: var(--alarm); }
+  .stage7-tank-scale {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 12px;
+    font-size: 11px;
+    line-height: 14px;
+    color: #8f8b83;
+  }
+  .stage7-tank-marks { display: inline-flex; align-items: center; gap: 12px; }
+  .stage7-tank-mark { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; white-space: nowrap; }
+  .stage7-tank-mark::before { content: ""; width: 7px; height: 7px; border-radius: 1px; }
+  .stage7-tank-mark.tmin { color: var(--alarm); }
+  .stage7-tank-mark.tmin::before { background: var(--alarm); }
+  .stage7-tank-mark.tsoft { color: var(--amber); }
+  .stage7-tank-mark.tsoft::before { background: var(--amber); }
+  .stage7-alpha-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+  }
+  .stage7-alpha-track {
+    position: relative;
+    height: 8px;
+    background: var(--well);
+    border: 1px solid var(--seam);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .stage7-alpha-fill {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    transform: scaleX(0);
+    transform-origin: left;
+    background: var(--green);
+    transition: transform 90ms linear, background-color 140ms var(--ease);
+  }
+  .stage7-tank-card[data-zone="soft"] .stage7-alpha-fill { background: var(--amber); }
+  .stage7-tank-card[data-zone="min"] .stage7-alpha-fill { background: var(--alarm); }
+
+  /* Deviation & Guard Meters */
+  .stage7-guards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .stage7-dev-card {
+    display: grid;
+    gap: 5px;
+    padding: 7px 10px;
+    background: #1b1d20;
+    border: 1px solid var(--seam);
+    border-radius: 4px;
+  }
+  .stage7-dev-card.warn { border-color: #8a6420; }
+  .stage7-dev-card.high { border-color: #8c2f26; }
+  .stage7-dev-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 12px; }
+  .stage7-dev-val { font-weight: 650; color: var(--ink); }
+  .stage7-dev-card.warn .stage7-dev-val { color: var(--amber); }
+  .stage7-dev-card.high .stage7-dev-val { color: var(--alarm); }
+  .stage7-dev-track {
+    position: relative;
+    height: 10px;
+    background: var(--well);
+    border: 1px solid var(--seam);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .stage7-dev-fill {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    transform: scaleX(0);
+    transform-origin: left;
+    background: var(--tape-2);
+    transition: transform 90ms linear, background-color 120ms var(--ease);
+  }
+  .stage7-dev-card.warn .stage7-dev-fill { background: var(--amber); }
+  .stage7-dev-card.high .stage7-dev-fill { background: var(--alarm); }
+
+  .stage7-guard-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 14px;
+    padding: 6px 10px;
+    background: var(--well);
+    border: 1px solid var(--seam);
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+  .stage7-guard-footer b { color: var(--ink); font-weight: 650; }
+  .stage7-exit-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border-radius: 3px;
+    border: 1px solid var(--seam);
+    background: #1b1d20;
+    font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+  .stage7-exit-badge[data-tone="ok"] { border-color: #3c7d55; background: #14261c; color: #a6efbf; }
+  .stage7-exit-badge[data-tone="warn"] { border-color: #8a6420; background: #2a1f0b; color: #f7c368; }
+  .stage7-exit-badge[data-tone="bad"] { border-color: #8c2f26; background: #2b100d; color: var(--alarm); }
+
   @media (max-width: 1240px) {
-    .desk { grid-template-columns: minmax(0, 1fr); grid-template-areas: "monitor" "joints" "teach" "tool" "program" "cell"; grid-template-rows: none; }
+    .desk { grid-template-columns: minmax(0, 1fr); grid-template-areas: "monitor" "joints" "teach" "stage7" "tool" "program" "cell"; grid-template-rows: none; }
     /* Short enough that the fader readouts still land in the first screenful of an app side panel. */
     .screen { min-height: 0; height: clamp(300px, 36vh, 500px); }
   }
@@ -1051,6 +1436,8 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   }
   @media (max-width: 640px) {
     .torque-grid { grid-template-columns: 1fr; grid-template-rows: none; grid-auto-flow: row; }
+    .stage7-telemetry, .stage7-id-result { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .stage7-presets, .stage7-guards, .stage7-sealed-row { grid-template-columns: 1fr; }
   }
   @media (max-width: 560px) {
     .run-panel { grid-template-columns: minmax(0, 1fr); }
@@ -1308,6 +1695,197 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
           <button class="key latch mode-key" type="button" data-value="joint" aria-pressed="false">Joint move</button>
         </div>
         <span class="cue" id="recordIntoText">to it in the program, after the selected step</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="section stage7" id="stageSevenSection" aria-labelledby="stageSevenTitle">
+    <div class="bank stage7-bank">
+      <h2 id="stageSevenTitle">Stage 7 · Payload &amp; Compliance</h2>
+      <div class="stage7-pill" id="stageSevenPayloadPill" data-state="unavailable" role="status" aria-live="polite">
+        <span class="led"></span>
+        <span id="stageSevenPayloadPillText">PRE-STAGE-7 · UNAVAILABLE</span>
+      </div>
+    </div>
+
+    <div class="stage7-notice" id="stageSevenUnavailable" role="status">
+      <span class="led"></span>
+      <span id="stageSevenUnavailableText">Stage 7 payload identification and Cartesian impedance are not admitted on this controller. Standard jogging and freedrive remain available.</span>
+    </div>
+
+    <div class="teach-warn" id="stageSevenLockBanner" role="alert" hidden>
+      <span class="teach-warn-copy">
+        <span class="led"></span>
+        <span id="stageSevenLockText"><strong>UNVERIFIED PAYLOAD — Torque Mode (0x20=3) &amp; Cartesian Impedance locked.</strong> Raw LOAD_PARAM (0x45) cleared the sealed gravity model. Run Auto Payload ID or load a verified SHA-256 profile to unlock.</span>
+      </span>
+    </div>
+
+    <div class="stage7-block" aria-labelledby="stageSevenPayloadHeading">
+      <div class="stage7-block-head">
+        <p class="legend" id="stageSevenPayloadHeading">Payload Identification &amp; Sealed Profile (Flange Frame)</p>
+        <span class="cue" id="stageSevenProfileName">Bare Flange</span>
+      </div>
+      <div class="stage7-telemetry">
+        <div class="stage7-tile">
+          <span class="legend">Mass</span>
+          <output class="stage7-tile-val" id="stageSevenMass">—</output>
+        </div>
+        <div class="stage7-tile">
+          <span class="legend">CoM [X, Y, Z]</span>
+          <output class="stage7-tile-val" id="stageSevenCom">—</output>
+        </div>
+        <div class="stage7-tile">
+          <span class="legend">Source</span>
+          <output class="stage7-tile-val mono" id="stageSevenSource">—</output>
+        </div>
+        <div class="stage7-tile">
+          <span class="legend">Sealed SHA-256</span>
+          <output class="stage7-tile-val mono" id="stageSevenShaBadge">—</output>
+        </div>
+      </div>
+
+      <div class="field-row" role="group" aria-label="Quick reference end-effector profile">
+        <label><span class="legend">Tool profile</span>
+          <select class="field" id="stageSevenToolSelect" aria-label="Quick reference end-effector profile"></select>
+        </label>
+        <button class="key small" id="stageSevenToolLoad" type="button">Load Profile</button>
+        <span class="cue" id="stageSevenToolTcpCue"></span>
+      </div>
+
+      <div class="stage7-sealed-row" role="group" aria-label="Load sealed payload JSON by path and SHA-256">
+        <input class="field" id="stageSevenSealedPath" placeholder="Sealed JSON path (e.g. /var/lib/utra/payload.json)" aria-label="Sealed payload JSON path" spellcheck="false">
+        <input class="field" id="stageSevenSealedSha" placeholder="64-char SHA-256 digest" aria-label="Sealed payload SHA-256 digest" spellcheck="false">
+        <button class="key small" id="stageSevenSealedLoad" type="button">Load Sealed</button>
+      </div>
+
+      <div class="field-row" role="group" aria-label="Automatic Payload ID sweep">
+        <span class="legend">Auto ID</span>
+        <div class="mode-keys" id="stageSevenIdMode" role="group" aria-label="Payload ID sweep mode">
+          <button class="key latch mode-key" type="button" data-value="8pose" aria-pressed="true">8-Pose · 4-Hold (~60 s)</button>
+          <button class="key latch mode-key" type="button" data-value="6pose" aria-pressed="false">6-Pose · 2-Hold (~26 s)</button>
+        </div>
+        <label class="stage7-safety">
+          <input type="checkbox" id="stageSevenSafetyCheck">
+          <span>Lock cart casters and confirm workspace clear</span>
+        </label>
+        <button class="key small" id="stageSevenIdStart" type="button" disabled>Start Payload ID</button>
+      </div>
+
+      <div class="stage7-progress" id="stageSevenIdProgress" hidden>
+        <div class="stage7-progress-head">
+          <span id="stageSevenIdProgressText">Idle</span>
+          <span id="stageSevenIdEta">—</span>
+        </div>
+        <div class="stage7-progress-track" role="progressbar" id="stageSevenIdProgressBar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Payload ID sweep progress">
+          <span class="stage7-progress-fill" id="stageSevenIdProgressFill"></span>
+        </div>
+      </div>
+
+      <div class="stage7-id-result" id="stageSevenIdResult" hidden>
+        <div class="kv"><span class="no-caps">MASS m̂ ± σ_m</span><strong id="stageSevenIdMass">—</strong></div>
+        <div class="kv"><span>CoM [X, Y, Z]</span><strong id="stageSevenIdCom">—</strong></div>
+        <div class="kv"><span>cond_scaled</span><strong id="stageSevenIdCond">—</strong></div>
+        <div class="kv"><span>weighted RMS</span><strong id="stageSevenIdRms">—</strong></div>
+      </div>
+    </div>
+
+    <div class="stage7-block" aria-labelledby="stageSevenImpHeading">
+      <div class="stage7-block-head">
+        <p class="legend" id="stageSevenImpHeading">Cartesian Impedance &amp; Virtual Energy Tank</p>
+        <span class="cue" id="stageSevenImpStatusCue">Idle · Armed-hold</span>
+      </div>
+
+      <div class="stage7-presets" id="stageSevenPresets" role="group" aria-label="Compliance presets">
+        <button class="stage7-preset selected" id="stageSevenPresetPeg" type="button" data-preset="peg_in_hole" aria-pressed="true">
+          <span class="stage7-preset-title">Peg-in-Hole</span>
+          <span class="stage7-preset-meta">K [120, 120, 400] N/m · D [45, 45, 115]<br>F_ff −6.0 N · F_max 15 N · Dev 20 mm / 12°</span>
+        </button>
+        <button class="stage7-preset" id="stageSevenPresetPen" type="button" data-preset="pen_leaf_spring" aria-pressed="false">
+          <span class="stage7-preset-title">Leaf-Spring Pen</span>
+          <span class="stage7-preset-meta">K [900, 900, 250] N/m · D [180, 180, 65]<br>F_ff −0.5 N · F_max 4.5 N · Dev 15 mm / 8°</span>
+        </button>
+        <button class="stage7-preset" id="stageSevenPresetChess" type="button" data-preset="chess_placement" aria-pressed="false">
+          <span class="stage7-preset-title">Chess Placement</span>
+          <span class="stage7-preset-meta">K [700, 700, 200] N/m · D [150, 150, 50]<br>F_ff 0.0 N · F_max 6.0 N · Dev 15 mm / 8°</span>
+        </button>
+      </div>
+
+      <div class="stage7-spec-strip" id="stageSevenSpecLine" aria-live="polite"></div>
+
+      <div class="stage7-imp-controls">
+        <div class="field-row" role="group" aria-label="Bounded inline compliance tuning">
+          <label><span class="legend">F_ff Z</span>
+            <input class="field" id="stageSevenTuneFff" type="number" step="0.5" min="-15" max="15" value="-6.0" aria-label="Feedforward force Z (N)">
+            <span class="cue">N</span>
+          </label>
+          <label><span class="legend">K_z</span>
+            <input class="field" id="stageSevenTuneKz" type="number" step="10" min="50" max="1500" value="400" aria-label="Cartesian Z stiffness (N/m)">
+            <span class="cue">N/m</span>
+          </label>
+          <button class="key small" id="stageSevenTuneApply" type="button">Apply Live</button>
+        </div>
+
+        <button class="key stage7-imp-toggle" id="stageSevenImpToggle" type="button" disabled aria-describedby="stageSevenImpSub">
+          <span class="label"><span class="led"></span><span id="stageSevenImpLabel">Enter Impedance</span></span>
+          <span class="sub" id="stageSevenImpSub">Locked: awaiting Stage 7</span>
+        </button>
+      </div>
+
+      <div class="stage7-tank-card" id="stageSevenTankCard" data-zone="ok">
+        <div class="stage7-tank-head">
+          <span class="legend">Virtual Energy Tank · Ferraguti–Secchi</span>
+          <span class="stage7-tank-nums">
+            <output class="stage7-tank-energy" id="stageSevenTankValue">0.50 / 2.00 J</output>
+            <output class="cue" id="stageSevenAlphaValue">α_tank 100%</output>
+          </span>
+        </div>
+        <div class="stage7-tank-track" id="stageSevenTankTrack" role="meter" aria-label="Virtual energy tank joules" aria-valuemin="0" aria-valuemax="2" aria-valuenow="0.5">
+          <span class="stage7-tank-fill" id="stageSevenTankFill"></span>
+          <span class="stage7-tank-zone-min" id="stageSevenTankZoneMin"></span>
+          <span class="stage7-tank-zone-soft" id="stageSevenTankZoneSoft"></span>
+        </div>
+        <div class="stage7-tank-scale" aria-hidden="true">
+          <span>0.00 J</span>
+          <span class="stage7-tank-marks">
+            <span class="stage7-tank-mark tmin" id="stageSevenMarkMin">T_min 0.05 J</span>
+            <span class="stage7-tank-mark tsoft" id="stageSevenMarkSoft">T_soft 0.20 J</span>
+          </span>
+          <span id="stageSevenMarkMax">2.00 J</span>
+        </div>
+        <div class="stage7-alpha-row">
+          <span class="legend no-caps">α_tank SCALE</span>
+          <div class="stage7-alpha-track" id="stageSevenAlphaTrack" role="meter" aria-label="Virtual tank passivity alpha scale" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+            <span class="stage7-alpha-fill" id="stageSevenAlphaFill"></span>
+          </div>
+          <output class="cue" id="stageSevenAlphaPct">100%</output>
+        </div>
+      </div>
+
+      <div class="stage7-guards">
+        <div class="stage7-dev-card" id="stageSevenDevLinCard">
+          <div class="stage7-dev-head">
+            <span class="legend">Linear Deviation</span>
+            <output class="stage7-dev-val" id="stageSevenDevLinValue">0.0 / 20.0 mm</output>
+          </div>
+          <div class="stage7-dev-track" id="stageSevenDevLinTrack" role="meter" aria-label="Linear Cartesian deviation" aria-valuemin="0" aria-valuemax="20" aria-valuenow="0">
+            <span class="stage7-dev-fill" id="stageSevenDevLinFill"></span>
+          </div>
+        </div>
+        <div class="stage7-dev-card" id="stageSevenDevRotCard">
+          <div class="stage7-dev-head">
+            <span class="legend">Rotational Deviation</span>
+            <output class="stage7-dev-val" id="stageSevenDevRotValue">0.0 / 12.0°</output>
+          </div>
+          <div class="stage7-dev-track" id="stageSevenDevRotTrack" role="meter" aria-label="Rotational Cartesian deviation" aria-valuemin="0" aria-valuemax="12" aria-valuenow="0">
+            <span class="stage7-dev-fill" id="stageSevenDevRotFill"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="stage7-guard-footer">
+        <span>Contact Fz: <b id="stageSevenContactForce">0.0 N</b></span>
+        <span>Entries / Exits: <b id="stageSevenCycleCounts">0 / 0</b></span>
+        <span>Last exit: <span class="stage7-exit-badge" id="stageSevenExitReason" data-tone="idle">none</span></span>
       </div>
     </div>
   </section>
@@ -2396,6 +2974,12 @@ function describe(s) {
   if (!s.enabled) return ["MOTORS OFF", "Hold Enable to switch the motors on.", "idle"];
   if (s.state === 4) return ["STOPPED", "The arm is stopped. Hold Enable to make it ready again.", "stopped"];
   if (s.state === 3) return ["PAUSED", "Press STOP to clear the paused move, then hold Enable.", "stopped"];
+  if (s.stage7 && s.stage7.impedance && s.stage7.impedance.active) {
+    const imp = s.stage7.impedance;
+    const presetTitle = (CONFIG.stage7 && CONFIG.stage7.presets && CONFIG.stage7.presets[imp.preset]
+      && CONFIG.stage7.presets[imp.preset].title) || imp.preset;
+    return ["IMPEDANCE", `${presetTitle} · Tank ${Number(imp.tankEnergyJ).toFixed(2)} J (α ${Math.round(imp.alphaTank * 100)}%). Press Exit Impedance or STOP to hold.`, "moving"];
+  }
   if (s.freedrive) {
     const modeLabel = s.controlMode && s.controlMode.label ? s.controlMode.label : "Position Freedrive";
     return ["FREEDRIVE", `${modeLabel}. Guide the arm by hand, adjust TEACH_SENS live, or press Freedrive off / STOP to hold.`, "moving"];
@@ -2464,8 +3048,9 @@ function render() {
     setText($("policyText"), parts.join(" · "));
   }
 
+  const impActive = Boolean(live && s.stage7 && s.stage7.impedance && s.stage7.impedance.active);
   canJog = live && !s.err && s.enabled && [0, 1, 2].includes(s.state) && !s.stopAlarm && !localStopAlarm
-    && !s.freedrive && !(s.run && RUN_MOVING.includes(s.run.state));
+    && !s.freedrive && !impActive && !(s.run && RUN_MOVING.includes(s.run.state));
   if (!canJog && (fader || (view && view.isDragging()))) cancelDrags();  // the arm can't take a move now
   const goal = s && s.goal ? s.goal : null;
   const jointGoal = goal && goal.kind === "joint" ? goal.values : null;
@@ -2505,6 +3090,8 @@ function render() {
     ? "Drag an arrow to slide the tool or a ring to turn it; the joints follow, and nothing moves until you press Move. Shift snaps to 10 mm or 5\u00b0."
     : "Drag rings to plan a pose; nothing moves until you press Move. Shift snaps to 5\u00b0. Drag elsewhere to turn the view.")
     : slow ? `Waiting for fresh status from the controller before ${tool ? "the gizmo unlocks" : "the rings unlock"}.`
+    : impActive ? "Cartesian impedance is active; press Exit Impedance or STOP to return to jogging."
+    : s && s.freedrive ? "Freedrive is active; guide the arm by hand or press Freedrive off to jog."
     : canJog ? `${tool ? "The gizmo unlocks" : "The rings unlock"} once the arm has settled.`
     : `Hold Enable to use ${tool ? "the gizmo" : "the rings"}.`);
 
@@ -2667,10 +3254,22 @@ if (CONFIG.model) {
     .catch(() => { /* the tool rows just won't show a planned pose */ });
 }
 
-// The program, teach and cell sections (web/featureset.js) build on these.
+// The program, teach, cell, and Stage 7 sections build on these.
 const jogPanel = window.jogPanel = {
-  config: CONFIG, post, say, el, setText, refuse, stop: stopArm, stage: stageJoints,
+  config: CONFIG, token: TOKEN, post, say, el, setText, refuse, stop: stopArm, stage: stageJoints,
   status: () => status, view: () => view, settings: () => settings, listeners: [],
+  applyStage7(s7) {
+    if (!status || !s7) return;
+    status = {...status, stage7: s7};
+    if (s7.impedance && s7.impedance.active && status.live && status.enabled && !status.err && status.state !== 4) {
+      status.controlMode = {id: "cartesian_impedance", label: "Cartesian Impedance", torqueModeActive: true,
+        torqueAxisMask: (1 << (CONFIG.axis || 6)) - 1, source: s7.backend === "sim" ? "stage7_sim" : "stage7_rpc"};
+    }
+    render();
+    for (const listen of jogPanel.listeners) {
+      try { listen(status); } catch (e) { console.error(e); }
+    }
+  },
 };
 
 syncDragMode();
@@ -2678,5 +3277,6 @@ render();
 poll();
 </script>
 <script type="module" src="/web/featureset.js"></script>
+<script type="module" src="/web/stage7.js"></script>
 </body>
 </html>

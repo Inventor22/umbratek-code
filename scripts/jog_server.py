@@ -49,6 +49,7 @@ import kinematics as kin
 import loopback_http
 import planner as plannermod
 import runner as runnermod
+import stage7 as stage7mod
 import utra_model
 from executor import Executor, MoveFailed
 
@@ -279,7 +280,7 @@ class Panel:
 
     def __init__(self, ip, model=None, cell_dir=CELL_DIR, brain=None, reduced_speed=False, hold_to_move=False,
                  cmd_port=arm.CMD_PORT, report_port=arm.REPORT_PORT, report100_port=arm.REPORT_100HZ_PORT,
-                 native_status_url=None):
+                 native_status_url=None, native_rpc_url=None, stage7_sim=False):
         self.ip = ip
         self.simulated = local_controller(ip)
         self.cmd_port = cmd_port
@@ -288,6 +289,29 @@ class Panel:
         self.report_port_active = None
         self.report_hz = None
         self.native_status_url = validate_native_status_url(native_status_url)
+        self.native_rpc_url = stage7mod.validate_native_rpc_url(
+            native_rpc_url, controller_ip=ip, local_check=local_controller
+        )
+        self.stage7_rpc = stage7mod.NativeStage7Client(self.native_rpc_url) if self.native_rpc_url else None
+        self.stage7_sim = None
+        if stage7_sim and self.stage7_rpc is None:
+            if not self.simulated:
+                raise ValueError("--sim requires a loopback controller address (zero physical robot contact).")
+            self.stage7_sim = stage7mod.Stage7SimEngine(
+                payload_dir=os.path.join(cell_dir, "payloads"),
+                on_payload_applied=self._on_sim_stage7_payload,
+            )
+        self._stage7_poll_lock = threading.Lock()
+        self._stage7_comm = dict(stage7mod.COMMISSION_DEFAULTS)
+        self._stage7_extra = {}
+        self._stage7_last_poll = 0.0
+        self._stage7_seen = False
+        self._stage7_preset = "peg_in_hole"
+        self._stage7_params = dict(stage7mod.STAGE7_PRESETS["peg_in_hole"])
+        self._stage7_sha256 = ""
+        self._stage7_path = ""
+        self._stage7_profile_name = ""
+        self._stage7_last_id_result = None
         self.model = model  # utra_model.ArmModel, or None when planned moves are off
         self.lock = threading.Lock()  # one SDK conversation at a time
         self.arm = arm.open_arm(ip, port=cmd_port)
@@ -455,6 +479,13 @@ class Panel:
         if "teach_sens" in comm and isinstance(comm["teach_sens"], int) and not isinstance(comm["teach_sens"], bool):
             if 0 <= comm["teach_sens"] <= 255:
                 self.teach_level = comm["teach_sens"]
+        if self.stage7_rpc is None and self.stage7_sim is None:
+            s7_comm, saw_s7 = stage7mod.extract_commission(payload)
+            if saw_s7:
+                self._stage7_comm = s7_comm
+                self._stage7_seen = True
+                if isinstance(payload.get("stage7"), dict):
+                    self._stage7_extra = payload["stage7"]
         if "torque_mode_active" in comm:
             active = bool(comm["torque_mode_active"])
             mask = comm.get("torque_mode_axis_mask", 0)
@@ -508,6 +539,323 @@ class Panel:
         finally:
             self.lock.release()
 
+    def _on_sim_stage7_payload(self, mass_kg, com_mm):
+        """Sync verified Stage 7 sim payload to the simulator's physics engine without triggering raw 0x45 lockout."""
+        try:
+            with self.lock:
+                self.arm.set_tcp_load(float(mass_kg), [float(v) for v in com_mm[:3]])
+        except Exception:
+            pass
+
+    def _poll_stage7(self, force=False):
+        if self.stage7_sim is not None:
+            self.stage7_sim.tick()
+            return
+        if self.stage7_rpc is None:
+            return
+        now = time.monotonic()
+        if not force and now - self._stage7_last_poll < 0.25:
+            return
+        if not self._stage7_poll_lock.acquire(blocking=force):
+            return
+        try:
+            if not force and time.monotonic() - self._stage7_last_poll < 0.25:
+                return
+            self._stage7_last_poll = time.monotonic()
+            comm, reply, ok = self.stage7_rpc.poll_status()
+            if ok:
+                self._stage7_comm = comm
+                self._stage7_seen = True
+                if isinstance(reply.get("stage7"), dict):
+                    self._stage7_extra = reply["stage7"]
+                raw_comm = reply.get("commission") if isinstance(reply.get("commission"), dict) else reply
+                if isinstance(raw_comm, dict):
+                    if isinstance(raw_comm.get("tcp_control_granted"), bool):
+                        self.tcp_control_granted = raw_comm["tcp_control_granted"]
+                    ts = raw_comm.get("teach_sens")
+                    if isinstance(ts, int) and not isinstance(ts, bool) and 0 <= ts <= 255:
+                        self.teach_level = ts
+                    if "torque_mode_active" in raw_comm:
+                        active = bool(raw_comm["torque_mode_active"])
+                        mask = raw_comm.get("torque_mode_axis_mask", 0)
+                        mask = int(mask) & self.mask if isinstance(mask, int) and not isinstance(mask, bool) else 0
+                        self.torque_mode_active = active
+                        self.torque_mode_axis_mask = mask if active else 0
+                        self.torque_mode_source = "native_status"
+            else:
+                self._stage7_comm = dict(stage7mod.COMMISSION_DEFAULTS)
+                self._stage7_extra = {}
+        finally:
+            self._stage7_poll_lock.release()
+
+    def _stage7_commission(self):
+        if self.stage7_sim is not None:
+            return self.stage7_sim.commission()
+        return dict(self._stage7_comm)
+
+    def _stage7_admitted(self):
+        c = self._stage7_commission()
+        return bool(c["stage7_payload_id_admitted"] or c["stage7_impedance_admitted"])
+
+    def _stage7_impedance_active(self):
+        return bool(self._stage7_commission()["stage7_impedance_active"])
+
+    def _stage7_torque_locked(self):
+        c = self._stage7_commission()
+        return bool((c["stage7_payload_id_admitted"] or c["stage7_impedance_admitted"])
+                    and not c["stage7_payload_profile_verified"])
+
+    def stage7_status(self, include_catalog=False, force_poll=False):
+        self._poll_stage7(force=force_poll)
+        if self.stage7_sim is not None:
+            return self.stage7_sim.snapshot(include_catalog=include_catalog)
+        comm = dict(self._stage7_comm)
+        admitted_any = bool(comm["stage7_payload_id_admitted"] or comm["stage7_impedance_admitted"])
+        if self.stage7_rpc is not None:
+            backend = "native_rpc" if admitted_any else "unavailable"
+            if admitted_any:
+                cap_note = "Connected to live Stage 7 native JSON-RPC controller."
+            elif self.stage7_rpc.last_error:
+                cap_note = f"Stage 7 RPC unavailable ({self.stage7_rpc.last_error}); pre-Stage-7 mode."
+            else:
+                cap_note = "Controller does not admit Stage 7 Payload ID or Cartesian Impedance (pre-Stage-7 firmware)."
+        elif self.native_status_url is not None and self._stage7_seen:
+            backend = "native_status" if admitted_any else "unavailable"
+            cap_note = ("Stage 7 telemetry via native status endpoint (read-only without --native-rpc)."
+                        if admitted_any else "Pre-Stage-7 controller: Stage 7 controls disabled.")
+        else:
+            backend = "unavailable"
+            cap_note = "Pre-Stage-7 controller (Stage 5/6 or stock firmware): Stage 7 Payload ID and Cartesian Impedance unavailable."
+
+        # Merge richer extra snapshot if the remote endpoint (e.g. utra_sim --stage7) provided it.
+        extra = self._stage7_extra if isinstance(self._stage7_extra, dict) else {}
+        extra_pay = extra.get("payload") if isinstance(extra.get("payload"), dict) else {}
+        extra_imp = extra.get("impedance") if isinstance(extra.get("impedance"), dict) else {}
+
+        verified = bool(comm["stage7_payload_profile_verified"])
+        locked = admitted_any and not verified
+        lock_reason = (
+            "Payload profile is unverified (raw 0x45 write). Run Auto Payload ID or load a sealed SHA-256 profile "
+            "to unlock Torque Mode (0x20=3) and Cartesian Impedance."
+            if locked else ""
+        )
+        p_cfg = self._stage7_params
+        payload_out = {
+            "verified": verified,
+            "massKg": round(comm["stage7_payload_mass_kg"], 4),
+            "comMm": [round(v * 1000.0, 2) for v in comm["stage7_payload_com_m"]],
+            "source": comm["stage7_payload_source"],
+            "sha256": extra_pay.get("sha256", self._stage7_sha256),
+            "path": extra_pay.get("path", self._stage7_path),
+            "profileId": extra_pay.get("profileId"),
+            "profileName": extra_pay.get("profileName") or self._stage7_profile_name or comm["stage7_payload_source"] or "Unknown",
+            "torqueModeLocked": locked,
+            "lockReason": lock_reason,
+            "idSweep": extra_pay.get("idSweep") or {
+                "running": False, "mode": None, "poseIndex": 0, "poseTotal": 0,
+                "progressPct": 0.0, "etaS": 0.0, "lastResult": self._stage7_last_id_result,
+            },
+        }
+        imp_out = {
+            "admitted": bool(comm["stage7_impedance_admitted"]),
+            "active": bool(comm["stage7_impedance_active"]),
+            "preset": extra_imp.get("preset", self._stage7_preset),
+            "kCart": extra_imp.get("kCart", list(p_cfg["k_cart"])),
+            "dCart": extra_imp.get("dCart", list(p_cfg["d_cart"])),
+            "fFfTask": extra_imp.get("fFfTask", list(p_cfg["f_ff_task"])),
+            "fLinMaxN": extra_imp.get("fLinMaxN", p_cfg["f_lin_max_n"]),
+            "mRotMaxNm": extra_imp.get("mRotMaxNm", p_cfg["m_rot_max_nm"]),
+            "powerMaxW": extra_imp.get("powerMaxW", p_cfg["power_max_w"]),
+            "tankEnergyJ": round(comm["stage7_tank_energy_j"], 4),
+            "tankInitJ": extra_imp.get("tankInitJ", p_cfg["tank_init_j"]),
+            "tankMaxJ": extra_imp.get("tankMaxJ", p_cfg["tank_max_j"]),
+            "tankSoftJ": extra_imp.get("tankSoftJ", p_cfg["tank_soft_j"]),
+            "tankMinJ": extra_imp.get("tankMinJ", p_cfg["tank_min_j"]),
+            "alphaTank": round(comm["stage7_alpha_tank"], 4),
+            "devLinMm": round(comm["stage7_dev_lin_m"] * 1000.0, 2),
+            "devRotDeg": round(math.degrees(comm["stage7_dev_rot_rad"]), 2),
+            "maxDevLinMm": extra_imp.get("maxDevLinMm", p_cfg["max_dev_lin_mm"]),
+            "maxDevRotDeg": extra_imp.get("maxDevRotDeg", p_cfg["max_dev_rot_deg"]),
+            "vSlipMaxMmS": extra_imp.get("vSlipMaxMmS", p_cfg["v_slip_max_mm_s"]),
+            "contactForceN": extra_imp.get("contactForceN", [0.0, 0.0, 0.0]),
+            "entries": comm["stage7_impedance_entries"],
+            "exits": comm["stage7_impedance_exits"],
+            "lastExitReason": comm["stage7_last_impedance_exit_reason"],
+        }
+        out = {
+            "backend": backend,
+            "commission": comm,
+            "payload": payload_out,
+            "impedance": imp_out,
+            "capabilityNote": cap_note,
+        }
+        if include_catalog:
+            out["presets"] = stage7mod.STAGE7_PRESETS
+            out["toolProfiles"] = stage7mod.STAGE7_TOOL_PROFILES
+        return out
+
+    def _stage7_arm_flags(self):
+        frame = self.frame
+        if frame is None:
+            return {"arm_enabled": False, "arm_err": 0, "arm_moving": False, "arm_freedrive": False}
+        return {
+            "arm_enabled": (frame["enable"] & self.mask == self.mask) and frame["status"] != 4,
+            "arm_err": frame["err"] or (1 if self.stop_alarm else 0),
+            "arm_moving": (frame["status"] in (1, 3) or self._busy(frame) or self.runner.busy),
+            "arm_freedrive": in_freedrive(frame),
+        }
+
+    def _stage7_forward_rpc(self, op, args):
+        if self.stage7_rpc is None:
+            raise stage7mod.Stage7RefusalError(
+                "Stage 7 is not admitted on this controller (start with --native-rpc for a Stage 7 controller, "
+                "or --sim for offline simulation)."
+            )
+        reply = self.stage7_rpc.call(op, args, timeout=10.0 if op == "_stage7_payload_id_start" else 3.0)
+        self._poll_stage7(force=True)
+        if reply.get("ok") is False:
+            raise stage7mod.Stage7RefusalError(
+                str(reply.get("message") or reply.get("error") or f"Controller refused {op}.")
+            )
+        return reply
+
+    def stage7_payload_id_start(self, body):
+        args = stage7mod.validate_payload_id_args(body, allow_sim_extras=(self.stage7_sim is not None or self.simulated))
+        if self.runner.busy:
+            raise stage7mod.Stage7RefusalError("A program is running. Stop it before starting Payload ID.")
+        if self.grip_lock.locked():
+            raise stage7mod.Stage7RefusalError("A gripper is active. Wait before starting Payload ID.")
+        frame = self._fresh_frame()
+        if frame["err"] or self.stop_alarm:
+            raise stage7mod.Stage7RefusalError("Clear the fault (hold Enable) before starting Payload ID.")
+        if frame["enable"] & self.mask != self.mask:
+            raise stage7mod.Stage7RefusalError("The motors are off. Hold Enable before starting Payload ID.")
+        if frame["status"] == 4:
+            raise stage7mod.Stage7RefusalError("The arm is stopped. Hold Enable before starting Payload ID.")
+        if self.stage7_sim is not None:
+            reply = self.stage7_sim.handle_rpc("_stage7_payload_id_start", args, **self._stage7_arm_flags())
+            msg = self._say(reply.get("message", "Payload ID sweep started."))
+            return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
+        # Forward to live Stage 7 C++ controller (strip sim-only keys if present).
+        rpc_args = {k: v for k, v in args.items() if k not in ("sim_profile_id", "sim_duration_s")}
+        if not self._stage7_commission()["stage7_payload_id_admitted"]:
+            self._poll_stage7(force=True)
+            if not self._stage7_commission()["stage7_payload_id_admitted"]:
+                raise stage7mod.Stage7RefusalError("Stage 7 Payload ID is not admitted on this controller.")
+        reply = self._stage7_forward_rpc("_stage7_payload_id_start", rpc_args)
+        if isinstance(reply.get("result"), dict):
+            self._stage7_last_id_result = reply["result"]
+        msg = self._say(reply.get("message") or "Stage 7 Payload ID started.")
+        return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
+
+    def stage7_payload_load(self, body):
+        args = stage7mod.validate_payload_load_args(body, allow_profile_id=(self.stage7_sim is not None or self.simulated))
+        if self.runner.busy:
+            raise stage7mod.Stage7RefusalError("A program is running. Stop it before changing the payload profile.")
+        if self.stage7_sim is not None:
+            reply = self.stage7_sim.handle_rpc("_stage7_payload_load_sealed", args, **self._stage7_arm_flags())
+            msg = self._say(reply.get("message", "Sealed payload profile loaded."))
+            return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
+        if not self._stage7_admitted():
+            self._poll_stage7(force=True)
+            if not self._stage7_admitted():
+                raise stage7mod.Stage7RefusalError("Stage 7 sealed payload loading is not admitted on this controller.")
+        reply = self._stage7_forward_rpc("_stage7_payload_load_sealed", args)
+        self._stage7_path = args.get("path", "")
+        self._stage7_sha256 = args.get("sha256", "")
+        if "profile_id" in args and args["profile_id"] in stage7mod.TOOL_PROFILE_MAP:
+            self._stage7_profile_name = stage7mod.TOOL_PROFILE_MAP[args["profile_id"]]["name"]
+        msg = self._say(reply.get("message") or "Sealed payload profile verified and loaded.")
+        return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
+
+    def stage7_impedance_enter(self, body):
+        args = stage7mod.validate_impedance_enter_args(body)
+        if self.runner.busy:
+            raise stage7mod.Stage7RefusalError("A program is running. Stop it before entering Cartesian impedance.")
+        if self.grip_lock.locked():
+            raise stage7mod.Stage7RefusalError("A gripper is active. Wait before entering Cartesian impedance.")
+        frame = self._fresh_frame()
+        if frame["err"] or self.stop_alarm:
+            raise stage7mod.Stage7RefusalError("Clear the fault (hold Enable) before entering Cartesian impedance.")
+        if frame["enable"] & self.mask != self.mask:
+            raise stage7mod.Stage7RefusalError("The motors are off. Hold Enable before entering Cartesian impedance.")
+        if frame["status"] == 4:
+            raise stage7mod.Stage7RefusalError("The arm is stopped. Hold Enable before entering Cartesian impedance.")
+        if in_freedrive(frame):
+            raise stage7mod.Stage7RefusalError("Leave freedrive before entering Cartesian impedance.")
+        if frame["status"] in (1, 3) or self._busy(frame):
+            raise stage7mod.Stage7RefusalError("The arm is moving. Wait for it to stop before entering impedance.")
+        if self.stage7_sim is not None:
+            reply = self.stage7_sim.handle_rpc("_stage7_impedance_enter", args, **self._stage7_arm_flags())
+            msg = self._say(reply.get("message", "Cartesian impedance active."))
+            return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
+        self._poll_stage7(force=True)
+        comm = self._stage7_commission()
+        if not comm["stage7_impedance_admitted"]:
+            raise stage7mod.Stage7RefusalError("Stage 7 Cartesian impedance is not admitted on this controller.")
+        if not comm["stage7_payload_profile_verified"]:
+            raise stage7mod.Stage7RefusalError(
+                "Cartesian impedance is locked: payload profile is unverified. "
+                "Run Auto Payload ID or load a sealed SHA-256 profile first."
+            )
+        reply = self._stage7_forward_rpc("_stage7_impedance_enter", args)
+        preset_id = args.get("preset", self._stage7_preset)
+        if preset_id in stage7mod.STAGE7_PRESETS:
+            self._stage7_preset = preset_id
+            self._stage7_params = dict(stage7mod.STAGE7_PRESETS[preset_id])
+        for k in ("k_cart", "d_cart", "f_ff_task", "f_lin_max_n", "m_rot_max_nm", "power_max_w",
+                  "tank_init_j", "tank_max_j", "tank_soft_j", "tank_min_j", "max_dev_lin_mm", "max_dev_rot_deg"):
+            if k in args:
+                self._stage7_params[k] = args[k]
+        msg = self._say(reply.get("message") or f"Cartesian impedance entered ({self._stage7_preset}).")
+        return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
+
+    def stage7_impedance_set_target(self, body):
+        f_lim = self.stage7_sim.f_lin_max_n if self.stage7_sim is not None else self._stage7_params["f_lin_max_n"]
+        m_lim = self.stage7_sim.m_rot_max_nm if self.stage7_sim is not None else self._stage7_params["m_rot_max_nm"]
+        args = stage7mod.validate_impedance_target_args(body, f_lin_max_n=f_lim, m_rot_max_nm=m_lim)
+        if self.stage7_sim is not None:
+            reply = self.stage7_sim.handle_rpc("_stage7_impedance_set_target", args, **self._stage7_arm_flags())
+            msg = self._say(reply.get("message", "Impedance target updated."))
+            return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
+        if not self._stage7_impedance_active():
+            self._poll_stage7(force=True)
+            if not self._stage7_impedance_active():
+                raise stage7mod.Stage7RefusalError("Cartesian impedance is not active. Enter impedance first.")
+        reply = self._stage7_forward_rpc("_stage7_impedance_set_target", args)
+        for k in ("f_ff_task", "k_cart", "d_cart"):
+            if k in args:
+                self._stage7_params[k] = list(args[k])
+        msg = self._say(reply.get("message") or "Impedance target updated.")
+        return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
+
+    def stage7_impedance_exit(self, body):
+        args = stage7mod.validate_impedance_exit_args(body)
+        if self.stage7_sim is not None:
+            reply = self.stage7_sim.handle_rpc("_stage7_impedance_exit", args, **self._stage7_arm_flags())
+            msg = self._say(reply.get("message", "Cartesian impedance exited to Position Hold."))
+            return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
+        if not self._stage7_admitted():
+            raise stage7mod.Stage7RefusalError("Stage 7 Cartesian impedance is not admitted on this controller.")
+        reply = self._stage7_forward_rpc("_stage7_impedance_exit", args)
+        msg = self._say(reply.get("message") or "Cartesian impedance exited cleanly to Position Hold.")
+        return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
+
+    def stage7_sim_event(self, body):
+        if self.stage7_sim is None:
+            raise stage7mod.Stage7ValidationError("Simulator event injection is only available in offline --sim mode.")
+        args = stage7mod.validate_sim_event_args(body)
+        if args["event"] == "raw_payload":
+            # Also send actual UTRC 0x45 (LOAD_PARAM) to the simulator so the hardware wire path is exercised!
+            try:
+                with self.lock:
+                    self.arm.set_tcp_load(float(args["mass_kg"]), [float(v) for v in args["com_mm"]])
+            except Exception:
+                pass
+        reply = self.stage7_sim.inject_event(body)
+        msg = self._say(reply.get("message", "Simulator Stage 7 event applied."))
+        return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
+
     def _control_mode(self, frame):
         if frame is None:
             return {"id": "offline", "label": "Offline", "torqueModeActive": False,
@@ -521,6 +869,10 @@ class Panel:
         if frame["status"] == 4:
             return {"id": "stopped", "label": "Stopped", "torqueModeActive": False,
                     "torqueAxisMask": 0, "source": "motion_mode"}
+        if self._stage7_impedance_active():
+            return {"id": "cartesian_impedance", "label": "Cartesian Impedance",
+                    "torqueModeActive": True, "torqueAxisMask": self.mask,
+                    "source": "stage7_sim" if self.stage7_sim is not None else "stage7_rpc"}
         if in_freedrive(frame):
             if self.torque_mode_active:
                 return {"id": "native_torque", "label": "Native Torque Mode (0x20=3)",
@@ -631,6 +983,7 @@ class Panel:
         out["tool"] = self.cell.data["active"]["tool"]
         out["held"] = {name: dict(part) for name, part in self.held.items()}
         out["counters"] = self.counters.snapshot()
+        out["stage7"] = self.stage7_status(include_catalog=False, force_poll=False)
         with self.calls_lock:
             out["calls"] = [dict(c) for c in self.calls if not c["seen"]][-10:]
         return out
@@ -713,6 +1066,15 @@ class Panel:
         self.torque_mode_active = False
         self.torque_mode_axis_mask = 0
         self.torque_mode_source = "motion_mode"
+        was_impedance = self._stage7_impedance_active()
+        if self.stage7_sim is not None:
+            self.stage7_sim.on_stop("impedance_operator_stop")
+        elif self.stage7_rpc is not None and was_impedance:
+            try:
+                self.stage7_rpc.call("_stage7_impedance_exit", {"reason": "impedance_operator_stop"}, timeout=0.6)
+            except stage7mod.Stage7RefusalError:
+                pass
+            self._poll_stage7(force=True)
         frame = self.frame
         if frame is not None and frame["mode"] == 2:  # STOP also ends freedrive if the controller kept mode 2
             if self.lock.acquire(timeout=STOP_LOCK_WAIT_S):
@@ -851,6 +1213,8 @@ class Panel:
         if ret not in arm.OK_CODES:
             raise arm.ArmError(f"The controller refused the payload (code {ret}).")
         self.payload_sent, self.payload_due = (mass, cog), False
+        if self.stage7_sim is not None:
+            self.stage7_sim.on_raw_load_param(mass, cog)
 
     def apply_payload(self, begun=None, stops=None):
         """After a grasp or a release: send the payload if it changed. In freedrive it waits until freedrive ends (the
@@ -1432,6 +1796,8 @@ class Panel:
             raise arm.ArmError(f"The controller reports error {arm.error_text(frame['err'])}. Fix it, then hold Enable.")
         if frame["mode"] == 2:
             raise arm.ArmError("The arm is in freedrive. Leave freedrive first.")
+        if self._stage7_impedance_active():
+            raise arm.ArmError("The arm is in Cartesian impedance. Exit impedance first.")
         if frame["enable"] & self.mask != self.mask:
             raise arm.ArmError("The motors are off. Hold Enable first.")
         if frame["status"] not in (0, 2) or self._busy(frame):
@@ -1537,6 +1903,13 @@ class Panel:
             raise arm.ArmError("A program is running. Stop it before freedrive.")
         if self.grip_lock.locked():
             raise arm.ArmError("A gripper is opening or closing. Wait for it, then hold freedrive.")
+        if self._stage7_impedance_active():
+            raise arm.ArmError("The arm is in Cartesian impedance. Exit impedance before entering freedrive.")
+        if self._stage7_torque_locked():
+            raise arm.ArmError(
+                "Torque mode (0x20=3) is locked: payload profile is unverified (raw 0x45 write). "
+                "Run Auto Payload ID or load a sealed SHA-256 profile first."
+            )
         frame = self._fresh_frame()
         if frame["err"] or self.stop_alarm:
             raise arm.ArmError("Clear the fault first (hold Enable).")
@@ -1656,6 +2029,8 @@ class Panel:
                 raise arm.ArmError("A program is running. Pause or stop it first.")
             if frame["mode"] == 2:
                 raise arm.ArmError("The arm is in freedrive. Leave freedrive to jog.")
+            if self._stage7_impedance_active():
+                raise arm.ArmError("The arm is in Cartesian impedance. Exit impedance to jog.")
             if self.grip_lock.locked():
                 raise arm.ArmError("A gripper is opening or closing. Wait for it, then jog.")
             self.require_hold()
@@ -1800,6 +2175,8 @@ class Panel:
                 raise arm.ArmError("The arm is still moving. Wait for it to settle, or press STOP.")
             if frame["mode"] == 2:
                 raise arm.ArmError("The arm is in freedrive. Leave freedrive first.")
+            if self._stage7_impedance_active():
+                raise arm.ArmError("The arm is in Cartesian impedance. Exit impedance first.")
             if self.grip_lock.locked():
                 raise arm.ArmError("A gripper is opening or closing. Wait for it, then press Move.")
             self.require_hold()
@@ -1872,6 +2249,7 @@ class Panel:
                 self.freedrive_since = None
             if frame is not None and not sent_at and not self.runner.moving:
                 self._probe_torque_mode()
+                self._poll_stage7()
             if frame is None or not sent_at or self.runner.moving:
                 continue  # nothing of the page's under way (a program's moves have their own supervision)
             now = time.monotonic()
@@ -2060,7 +2438,10 @@ def make_handler(panel, token, page, port, three):
                 reply = api_post(panel, self.path, body)
                 if reply is not None:
                     return self._send(200, reply)
-            except (arm.ArmError, cellmod.CellError, runnermod.ProgramError, plannermod.PlanError, MoveFailed) as e:
+            except stage7mod.Stage7ValidationError as e:
+                return self._send(400, {"ok": False, "message": panel._say(str(e), ok=False)})
+            except (arm.ArmError, cellmod.CellError, runnermod.ProgramError, plannermod.PlanError,
+                    MoveFailed, stage7mod.Stage7RefusalError) as e:
                 return self._send(200, {"ok": False, "message": panel._say(str(e), ok=False)})
             return self._send(404, {"ok": False, "message": "Not found."})
 
@@ -2153,6 +2534,8 @@ def api_get(panel, path, query):
     if path == "/api/teach-sensitivity":
         info = panel.get_teach_sensitivity()
         return dict(ok=True, **info)
+    if path == "/api/stage7/status":
+        return dict(ok=True, **panel.stage7_status(include_catalog=True, force_poll=True))
     return None
 
 
@@ -2410,6 +2793,18 @@ def api_post(panel, path, body):
         message = panel.set_teach_sensitivity(body.get("sensitivity"))
         return {"ok": True, "sensitivity": panel.teach_level, "disabled": panel.teach_level == 0,
                 "min": TEACH_SENS_MIN, "max": TEACH_SENS_MAX, "message": message}
+    if path == "/api/stage7/payload/id":
+        return panel.stage7_payload_id_start(body)
+    if path == "/api/stage7/payload/load":
+        return panel.stage7_payload_load(body)
+    if path == "/api/stage7/impedance/enter":
+        return panel.stage7_impedance_enter(body)
+    if path == "/api/stage7/impedance/target":
+        return panel.stage7_impedance_set_target(body)
+    if path == "/api/stage7/impedance/exit":
+        return panel.stage7_impedance_exit(body)
+    if path == "/api/stage7/sim/event":
+        return panel.stage7_sim_event(body)
     if path == "/api/manual":
         message = panel.set_manual(body)
         return {"ok": True, "manual": panel.manual_status(), "message": message}
@@ -2511,7 +2906,7 @@ def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description="Serve a jog panel for the UTRA arm at http://127.0.0.1:PORT.")
-    parser.add_argument("ip", help="controller address, e.g. 192.168.2.1")
+    parser.add_argument("ip", nargs="?", default=None, help="controller address, e.g. 192.168.2.1 (optional with --sim)")
     parser.add_argument("--port", type=int, default=8765, help="local port (default 8765)")
     parser.add_argument("--cell", default=CELL_DIR, help="folder for the cell, programs and run logs (default cell/)")
     parser.add_argument("--brain", default=brain_link.DEFAULT_URL,
@@ -2530,10 +2925,21 @@ def main(argv=None):
     parser.add_argument("--report100-port", type=int, default=arm.REPORT_100HZ_PORT,
                         help=f"controller 100 Hz status TCP port (default {arm.REPORT_100HZ_PORT}; 0 to disable)")
     parser.add_argument("--native-status", default=None,
-                        help="optional loopback http:// URL providing Stage 5/6 native status JSON")
+                        help="optional loopback http:// URL providing Stage 5/6/7 native status JSON")
+    parser.add_argument("--native-rpc", default=None,
+                        help="optional Stage 7 native JSON-RPC URL (http:// or tcp://) for stage4a_status and _stage7_*")
+    parser.add_argument("--sim", action="store_true",
+                        help="enable offline Stage 7 interactive physics/state simulation on loopback (zero robot contact)")
     parser.add_argument("--no-three-download", action="store_true",
                         help="do not attempt to download three.js from the internet when missing locally")
     args = parser.parse_args(argv)
+    if args.ip is None:
+        if args.sim:
+            args.ip = "127.0.0.1"
+        else:
+            parser.error("the following arguments are required: ip (or pass --sim for offline simulation)")
+    if args.sim and not local_controller(args.ip):
+        parser.error("--sim requires a loopback controller address (127.0.0.0/8, ::1, or localhost).")
     if not 1024 <= args.port <= 65535:
         parser.error("--port must be between 1024 and 65535")
     if not 0.5 <= args.brain_timeout <= 120:
@@ -2546,6 +2952,9 @@ def main(argv=None):
             parser.error(f"{flag} must be between {lo} and 65535")
     try:
         native_status_url = validate_native_status_url(args.native_status)
+        native_rpc_url = stage7mod.validate_native_rpc_url(
+            args.native_rpc, controller_ip=args.ip, local_check=local_controller
+        )
     except ValueError as e:
         parser.error(str(e))
     try:
@@ -2568,8 +2977,9 @@ def main(argv=None):
     try:
         panel = Panel(args.ip, model, args.cell, link, args.reduced_speed, args.hold_to_move,
                       cmd_port=args.cmd_port, report_port=args.report_port,
-                      report100_port=args.report100_port or None, native_status_url=native_status_url)
-    except (arm.ArmError, cellmod.CellError) as e:
+                      report100_port=args.report100_port or None, native_status_url=native_status_url,
+                      native_rpc_url=native_rpc_url, stage7_sim=args.sim)
+    except (arm.ArmError, cellmod.CellError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
     if model is not None and len(model.joints) != panel.axis:
@@ -2588,6 +2998,8 @@ def main(argv=None):
               "torqueRated": list(JOINT_TORQUE_RATED_NM[:panel.axis]), "torqueCeilingRatio": GUARD8_TORQUE_RATIO,
               "teachSensMin": TEACH_SENS_MIN, "teachSensMax": TEACH_SENS_MAX,
               "teachSensDefault": TEACH_SENSITIVITY_DEFAULT,
+              "stage7": {"presets": stage7mod.STAGE7_PRESETS, "toolProfiles": stage7mod.STAGE7_TOOL_PROFILES,
+                         "maxPayloadMassKg": stage7mod.MAX_PAYLOAD_MASS_KG},
               "defaults": DEFAULTS, "maxLeadSteps": MAX_LEAD_STEPS, "freshS": FRESH_S,
               "model": {"base": MODEL_URL, "urdf": os.path.basename(utra_model.URDF_PATH)} if model else None,
               "cart": {"base": CART_URL, "visuals": model.cart_visuals} if model else None,
