@@ -464,3 +464,24 @@ class Planner:
                                 kin.pose_distance(fa, fb)[1]))
                 return out
         raise PlanError("Not moving: the tool point can't be kept on this line.")
+
+
+def estimate_grip_duration(step):
+    """Deterministic dry-run time estimate (s) for a `grip` program step."""
+    device = step.get("device", "flxie2")
+    action = step.get("action", "open")
+    if device == "flxiv":
+        return 0.45 if action in ("suction", "grasp", "on") else 0.25
+    if action in ("unlock", "lock", "disable", "reset_error"):
+        return 0.15
+    speed = max(10.0, float(step.get("speed_mm_s", 100.0)))
+    span = 60.0 if action in ("open", "close", "grasp", "preset") else 40.0
+    return round(max(0.25, min(float(step.get("timeout_s", 3.0)), span / speed + 0.15)), 2)
+
+
+def estimate_tool_io_duration(step):
+    """Deterministic dry-run time estimate (s) for a `tool_io` program step."""
+    action = step.get("action", "set_pin")
+    if action == "wait_pin":
+        return 0.25
+    return 0.10

@@ -51,6 +51,7 @@ import path_recorder
 import planner as plannermod
 import runner as runnermod
 import stage7 as stage7mod
+import tool_io as tool_io_mod
 import utra_model
 from executor import Executor, MoveFailed
 
@@ -337,6 +338,7 @@ class Panel:
         self.programs = runnermod.Programs(cell_dir)
         self.paths = path_recorder.Paths(cell_dir)
         self.path_recorder = path_recorder.PathRecorder(model=self.model)
+        self.tool_io = tool_io_mod.ToolIoController(self.arm, self.lock)
         self.executor = Executor(self)
         self.runner = runnermod.Runner(self, self.programs, os.path.join(cell_dir, "logs"))
         self._cell_models = {}
@@ -876,6 +878,112 @@ class Panel:
         msg = self._say(reply.get("message", "Simulator Stage 7 event applied."))
         return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
 
+    # ---- Phase 8B J6 Tool-I/O & Motorized Gripper (TGPIO / FlxiE2 / FlxiV) ---------------------
+
+    def _check_tool_io_energize_safe(self, action_label, *, from_runner=False):
+        """Fail-closed guard: block actuator/rail energization when E-stop/fault is active or session is halted.
+
+        Safe open/release/vent/unlock/rail-off commands bypass this gate so operators can always release a part
+        or cut 24 V tool power even after STOP or E-stop.
+        """
+        if not from_runner and self.runner.busy:
+            raise tool_io_mod.ToolIoError("A program is running. Stop it before changing Tool I/O manually.")
+        if self.stop_alarm:
+            raise tool_io_mod.ToolIoSafetyError(
+                f"Blocked {action_label}: stop was not confirmed. Release E-stop and hold Enable."
+            )
+        frame, age = self.frame, time.monotonic() - self.frame_at if self.frame is not None else math.inf
+        if frame is None or age > LOST_S:
+            raise tool_io_mod.ToolIoSafetyError(f"Blocked {action_label}: no live status from the controller.")
+        if frame["err"]:
+            raise tool_io_mod.ToolIoSafetyError(
+                f"Blocked {action_label}: E-stop or controller fault active ({arm.error_text(frame['err'])}). "
+                "Safe open/release remains available."
+            )
+        if frame["status"] == 4:
+            raise tool_io_mod.ToolIoSafetyError(
+                f"Blocked {action_label}: session is halted (STOP active). Hold Enable first; "
+                "safe open/release remains available."
+            )
+
+    def tool_io_state(self, *, force=True):
+        return self.tool_io.poll(force=force)
+
+    def tool_io_select(self, body):
+        snap = self.tool_io.select_tool(body.get("tool"))
+        return {"ok": True, "tool_io": snap, "message": self._say(f"Active tool set to {snap['activeTool']}.")}
+
+    def tool_io_flxie2(self, body, *, from_runner=False, sleep_fn=time.sleep):
+        safe = tool_io_mod.ToolIoController.is_flxie2_safe_action(body)
+        if not safe:
+            self._check_tool_io_energize_safe("FlxiE2 energization", from_runner=from_runner)
+        elif not from_runner and self.runner.busy:
+            raise tool_io_mod.ToolIoError("A program is running. Stop it before changing Tool I/O manually.")
+        msg, snap = self.tool_io.command_flxie2(body, sleep_fn=sleep_fn)
+        return {"ok": True, "tool_io": snap, "message": self._say(msg)}
+
+    def tool_io_flxiv(self, body, *, from_runner=False, sleep_fn=time.sleep):
+        safe = tool_io_mod.ToolIoController.is_flxiv_safe_action(body)
+        if not safe:
+            self._check_tool_io_energize_safe("FlxiV suction", from_runner=from_runner)
+        elif not from_runner and self.runner.busy:
+            raise tool_io_mod.ToolIoError("A program is running. Stop it before changing Tool I/O manually.")
+        msg, snap = self.tool_io.command_flxiv(body, sleep_fn=sleep_fn)
+        return {"ok": True, "tool_io": snap, "message": self._say(msg)}
+
+    def tool_io_tgpio(self, body, *, from_runner=False):
+        safe = tool_io_mod.ToolIoController.is_tgpio_safe_action(body)
+        if not safe:
+            self._check_tool_io_energize_safe("TGPIO output/24 V rail energization", from_runner=from_runner)
+        elif not from_runner and self.runner.busy:
+            raise tool_io_mod.ToolIoError("A program is running. Stop it before changing Tool I/O manually.")
+        msg, snap = self.tool_io.command_tgpio(body)
+        return {"ok": True, "tool_io": snap, "message": self._say(msg)}
+
+    def tool_io_preset(self, body, *, from_runner=False, sleep_fn=time.sleep):
+        preset_id = body.get("preset")
+        if preset_id != "open":
+            self._check_tool_io_energize_safe(f"FlxiE2 preset {preset_id!r}", from_runner=from_runner)
+        elif not from_runner and self.runner.busy:
+            raise tool_io_mod.ToolIoError("A program is running. Stop it before changing Tool I/O manually.")
+        msg, snap = self.tool_io.apply_preset(
+            preset_id,
+            expect_grasp=bool(body.get("expect_grasp", False)),
+            timeout_s=body.get("timeout_s", 3.0),
+            sleep_fn=sleep_fn,
+        )
+        return {"ok": True, "tool_io": snap, "message": self._say(msg)}
+
+    def tool_io_grip_step(self, step, *, sleep_fn=time.sleep):
+        if step["device"] == "flxie2":
+            if step.get("preset") and step["action"] == "preset":
+                res = self.tool_io_preset(step, from_runner=True, sleep_fn=sleep_fn)
+            else:
+                payload = {k: step[k] for k in ("action", "preset", "width_mm", "force_a", "speed_mm_s",
+                                                "mode", "expect_grasp", "timeout_s") if k in step}
+                if payload.get("preset") and payload.get("action") in ("grasp", "close", "open"):
+                    p = tool_io_mod.FLXIE2_PRESETS[payload["preset"]]
+                    payload.setdefault("width_mm", p["width_mm"])
+                    payload.setdefault("force_a", p["force_a"])
+                    payload.setdefault("speed_mm_s", p["speed_mm_s"])
+                res = self.tool_io_flxie2(payload, from_runner=True, sleep_fn=sleep_fn)
+        else:
+            payload = {k: step[k] for k in ("action", "expect_grasp", "timeout_s") if k in step}
+            res = self.tool_io_flxiv(payload, from_runner=True, sleep_fn=sleep_fn)
+        return res["message"], res["tool_io"]
+
+    def tool_io_pin_step(self, step, *, sleep_fn=time.sleep):
+        act = step["action"]
+        if act == "rail_24v":
+            res = self.tool_io_tgpio({"rail_24v": bool(step["value"])}, from_runner=True)
+            return res["message"], res["tool_io"]
+        if act == "set_pin":
+            res = self.tool_io_tgpio({"pin": step["pin"], "value": step["value"]}, from_runner=True)
+            return res["message"], res["tool_io"]
+        return self.tool_io.wait_tgpio_input(
+            step["pin"], step["value"], timeout_s=step.get("timeout_s", 5.0), sleep_fn=sleep_fn,
+        )
+
     def _control_mode(self, frame):
         if frame is None:
             return {"id": "offline", "label": "Offline", "torqueModeActive": False,
@@ -1004,6 +1112,7 @@ class Panel:
         out["held"] = {name: dict(part) for name, part in self.held.items()}
         out["counters"] = self.counters.snapshot()
         out["stage7"] = self.stage7_status(include_catalog=False, force_poll=False)
+        out["tool_io"] = self.tool_io.snapshot()
         out["pathRecorder"] = self.path_recorder.status()
         out["pathsCount"] = len(self.paths.names())
         with self.calls_lock:
@@ -2514,6 +2623,7 @@ class Panel:
             if frame is not None and not sent_at and not self.runner.moving:
                 self._probe_torque_mode()
                 self._poll_stage7()
+                self.tool_io.poll(force=False)
             if frame is None or not sent_at or self.runner.moving:
                 continue  # nothing of the page's under way (a program's moves have their own supervision)
             now = time.monotonic()
@@ -2645,7 +2755,7 @@ def make_handler(panel, token, page, port, three):
             path = urllib.parse.urlsplit(self.path).path
             if path == "/":
                 return self._send(200, page, "text/html; charset=utf-8")
-            if path == "/api/status":
+            if path in ("/api/status", "/api/state"):
                 panel.heard()
                 return self._send(200, panel.status())
             if path.startswith("/api/"):
@@ -2653,7 +2763,7 @@ def make_handler(panel, token, page, port, three):
                 try:
                     reply = api_get(panel, path, query)
                 except (arm.ArmError, cellmod.CellError, runnermod.ProgramError, plannermod.PlanError,
-                        path_recorder.PathError, MoveFailed) as e:
+                        path_recorder.PathError, tool_io_mod.ToolIoError, MoveFailed) as e:
                     reply = {"ok": False, "message": str(e)}
                 if reply is not None:
                     return self._send(200, reply)
@@ -2703,10 +2813,13 @@ def make_handler(panel, token, page, port, three):
                 reply = api_post(panel, self.path, body)
                 if reply is not None:
                     return self._send(200, reply)
-            except stage7mod.Stage7ValidationError as e:
+            except (stage7mod.Stage7ValidationError, tool_io_mod.ToolIoValidationError) as e:
                 return self._send(400, {"ok": False, "message": panel._say(str(e), ok=False)})
+            except tool_io_mod.ToolIoSafetyError as e:
+                return self._send(200, {"ok": False, "safetyBlocked": True,
+                                        "message": panel._say(str(e), ok=False)})
             except (arm.ArmError, cellmod.CellError, runnermod.ProgramError, plannermod.PlanError,
-                    path_recorder.PathError, MoveFailed, stage7mod.Stage7RefusalError) as e:
+                    path_recorder.PathError, MoveFailed, stage7mod.Stage7RefusalError, tool_io_mod.ToolIoError) as e:
                 return self._send(200, {"ok": False, "message": panel._say(str(e), ok=False)})
             return self._send(404, {"ok": False, "message": "Not found."})
 
@@ -2801,6 +2914,8 @@ def api_get(panel, path, query):
         return dict(ok=True, **info)
     if path == "/api/stage7/status":
         return dict(ok=True, **panel.stage7_status(include_catalog=True, force_poll=True))
+    if path == "/api/tool-io/state":
+        return {"ok": True, "tool_io": panel.tool_io_state(force=True)}
     if path == "/api/paths":
         if query.get("name"):
             return panel.path_detail(query["name"])
@@ -3097,6 +3212,16 @@ def api_post(panel, path, body):
         return panel.stage7_impedance_exit(body)
     if path == "/api/stage7/sim/event":
         return panel.stage7_sim_event(body)
+    if path == "/api/tool-io/select":
+        return panel.tool_io_select(body)
+    if path == "/api/tool-io/flxie2":
+        return panel.tool_io_flxie2(body)
+    if path == "/api/tool-io/flxiv":
+        return panel.tool_io_flxiv(body)
+    if path == "/api/tool-io/tgpio":
+        return panel.tool_io_tgpio(body)
+    if path == "/api/tool-io/preset":
+        return panel.tool_io_preset(body)
     if path == "/api/manual":
         message = panel.set_manual(body)
         return {"ok": True, "manual": panel.manual_status(), "message": message}
@@ -3292,6 +3417,7 @@ def main(argv=None):
               "teachSensDefault": TEACH_SENSITIVITY_DEFAULT,
               "stage7": {"presets": stage7mod.STAGE7_PRESETS, "toolProfiles": stage7mod.STAGE7_TOOL_PROFILES,
                          "maxPayloadMassKg": stage7mod.MAX_PAYLOAD_MASS_KG},
+              "toolIo": {"presets": tool_io_mod.FLXIE2_PRESETS},
               "defaults": DEFAULTS, "maxLeadSteps": MAX_LEAD_STEPS, "freshS": FRESH_S,
               "model": {"base": MODEL_URL, "urdf": os.path.basename(utra_model.URDF_PATH)} if model else None,
               "cart": {"base": CART_URL, "visuals": model.cart_visuals} if model else None,

@@ -83,12 +83,17 @@ import path_recorder
 import planner as plannermod
 import safety
 import stage7 as stage7mod
+import tool_io as tool_io_mod
 from executor import Interrupted, MoveFailed
 
 STEP_TYPES = ("move", "wait", "set", "pulse", "if", "repeat", "call", "comment", "halt", "learned", "gripper", "count",
-              "retry", "fallback", "home", "notify", "follow_path", "compliant")
+              "retry", "fallback", "home", "notify", "follow_path", "compliant", "grip", "tool_io")
 MOVE_KINDS = ("joint", "line", "planned")
 GRIPPER_ACTIONS = ("open", "close", "grasp")
+GRIP_DEVICES = ("flxie2", "flxiv")
+GRIP_FLXIE2_ACTIONS = ("open", "close", "grasp", "move", "preset", "unlock", "lock", "disable", "reset_error")
+GRIP_FLXIV_ACTIONS = ("grasp", "suction", "release", "open", "off", "reset_error")
+TOOL_IO_ACTIONS = ("set_pin", "wait_pin", "rail_24v")
 COMPLIANT_SUCCESS_CONDITIONS = ("target_reached", "contact_settle", "duration")
 COMPLIANT_GUARD_ACTIONS = ("fail", "fault")
 FOLLOW_PATH_DEFAULT_TCP = 120.0
@@ -203,7 +208,7 @@ def check_program(program, cell, load=None, depth=0, seen=None, paths=None):
         if count[0] > MAX_STEPS:
             raise ProgramError(f"A program may have at most {MAX_STEPS} steps.")
         raw_type = s.get("type") if isinstance(s, dict) else None
-        if raw_type is None and isinstance(s, dict) and s.get("kind") in ("follow_path", "compliant"):
+        if raw_type is None and isinstance(s, dict) and s.get("kind") in ("follow_path", "compliant", "grip", "tool_io"):
             raw_type = s["kind"]
         if not isinstance(s, dict) or raw_type not in STEP_TYPES:
             raise ProgramError(f"{where(path)}: unknown step {s!r}.")
@@ -272,6 +277,58 @@ def check_program(program, cell, load=None, depth=0, seen=None, paths=None):
                     if o["action"] != "grasp":
                         raise ProgramError("only a grasp takes a part")
                     o["part"] = check_part(s["part"])
+            elif kind == "grip":
+                dev = str(s.get("device") or "flxie2").lower()
+                if dev not in GRIP_DEVICES:
+                    raise ProgramError(f"Unsupported grip device: {dev!r} (use flxie2 or flxiv).")
+                o["device"] = dev
+                act = str(s.get("action") or ("open" if dev == "flxie2" else "release")).lower()
+                allowed = GRIP_FLXIE2_ACTIONS if dev == "flxie2" else GRIP_FLXIV_ACTIONS
+                if act not in allowed:
+                    raise ProgramError(f"Unsupported {dev} grip action: {act!r} (use {', '.join(allowed)}).")
+                o["action"] = act
+                if dev == "flxie2":
+                    if act == "preset" or s.get("preset") is not None:
+                        pid = s.get("preset")
+                        if not isinstance(pid, str) or pid not in tool_io_mod.FLXIE2_PRESETS:
+                            raise ProgramError(
+                                f"Unsupported FlxiE2 preset: {pid!r} (use {', '.join(tool_io_mod.FLXIE2_PRESETS)})."
+                            )
+                        o["preset"] = pid
+                    if s.get("width_mm") is not None:
+                        o["width_mm"] = number(s["width_mm"], "width_mm", 0.0, 100.0)
+                    if s.get("force_a") is not None:
+                        o["force_a"] = number(s["force_a"], "force_a", 0.1, 2.5)
+                    if s.get("speed_mm_s") is not None:
+                        o["speed_mm_s"] = number(s["speed_mm_s"], "speed_mm_s", 10.0, 300.0)
+                    if s.get("mode") is not None:
+                        m = whole(s["mode"], "FlxiE2 mode", 1, 3)
+                        if m not in (1, 3):
+                            raise ProgramError("FlxiE2 mode must be 1 (position) or 3 (current).")
+                        o["mode"] = m
+                exp = s.get("expect_grasp", False)
+                if not isinstance(exp, bool):
+                    raise ProgramError(f"Unsupported expect_grasp flag: {exp!r} (expected true or false).")
+                o["expect_grasp"] = exp
+                o["timeout_s"] = number(s.get("timeout_s", 3.0 if dev == "flxie2" else 2.5), "timeout_s (s)", 0.2, 30.0)
+            elif kind == "tool_io":
+                act = str(s.get("action") or "set_pin").lower()
+                if act not in TOOL_IO_ACTIONS:
+                    raise ProgramError(f"Unsupported tool_io action: {act!r} (use {', '.join(TOOL_IO_ACTIONS)}).")
+                o["action"] = act
+                if act in ("set_pin", "wait_pin"):
+                    o["pin"] = whole(s.get("pin", 0), "TGPIO pin", 0, 15)
+                    raw_v = s.get("value", 1)
+                    o["value"] = 1 if (raw_v is True or raw_v == 1) else (0 if (raw_v is False or raw_v == 0)
+                                                                          else int(number(raw_v, "pin value", 0, 1)))
+                    if act == "wait_pin":
+                        o["timeout_s"] = number(s.get("timeout_s", 5.0), "timeout_s (s)", 0.1, 300.0)
+                else:  # rail_24v
+                    raw_v = s.get("value", 1)
+                    if isinstance(raw_v, bool):
+                        o["value"] = 1 if raw_v else 0
+                    else:
+                        o["value"] = int(number(raw_v, "rail_24v value", 0, 1))
             elif kind == "count":
                 cell.pattern(s.get("pattern"))
                 o["pattern"] = s["pattern"]
@@ -859,8 +916,13 @@ class Runner:
                 if self.virtual is None:
                     self.panel.stop(f"{where(path)}: the brain's proposal was refused")
                 raise Faulted(f"{where(path)}: {e}", path, getattr(e, "hit", None))
+            except tool_io_mod.ToolIoSafetyError as e:
+                if self.request == "stop":
+                    raise Stopped()
+                raise Faulted(f"{where(path)}: {e}", path)
             except (ProgramError, cellmod.CellError, plannermod.PlanError, brain_link.BrainError,
-                    path_recorder.PathError, stage7mod.Stage7RefusalError, stage7mod.Stage7ValidationError) as e:
+                    path_recorder.PathError, stage7mod.Stage7RefusalError, stage7mod.Stage7ValidationError,
+                    tool_io_mod.ToolIoError) as e:
                 if self.request == "stop":
                     raise Stopped()
                 self.log("step.failed", id=s["id"], reason=str(e))
@@ -979,6 +1041,12 @@ class Runner:
             return
         if kind == "compliant":
             self._compliant(program, s, path)
+            return
+        if kind == "grip":
+            self._grip_step(s)
+            return
+        if kind == "tool_io":
+            self._tool_io_step(s)
             return
         if kind == "move":
             s = self._slotted(s)
@@ -1143,6 +1211,77 @@ class Runner:
         else:
             self._execute(plan)
         self.homing = None
+
+    def _grip_step(self, s):
+        """Execute a Phase 8B motorized gripper step (FlxiE2 parallel or FlxiV vacuum) on RS-485 line 2."""
+        dry = self.virtual is not None
+        if dry:
+            est = plannermod.estimate_grip_duration(s)
+            self.log(
+                "dry.would-grip",
+                device=s["device"],
+                action=s["action"],
+                preset=s.get("preset"),
+                widthMm=s.get("width_mm"),
+                forceA=s.get("force_a"),
+                expectGrasp=s["expect_grasp"],
+                estimateS=est,
+                note="assumed tool responds" + (" and detects grasp" if s["expect_grasp"] else ""),
+            )
+            self.total += est
+            return
+        self._check_live()
+        msg, snap = self.panel.tool_io_grip_step(s, sleep_fn=self._sleep_checking)
+        if s["device"] == "flxie2":
+            e2 = snap["flxie2"]
+            self.log(
+                "tool_io.grip",
+                device="flxie2",
+                action=s["action"],
+                posCurrentMm=e2["posCurrentMm"],
+                currActualA=e2["currActualA"],
+                forceEstN=e2["forceEstN"],
+                graspDetected=e2["graspDetected"],
+                message=msg,
+            )
+        else:
+            fv = snap["flxiv"]
+            self.log(
+                "tool_io.grip",
+                device="flxiv",
+                action=s["action"],
+                pressureKpa=fv["pressureKpa"],
+                vacuumHold=fv["vacuumHold"],
+                message=msg,
+            )
+
+    def _tool_io_step(self, s):
+        """Execute a Phase 8B J6 TGPIO digital pin or 24 V rail step."""
+        dry = self.virtual is not None
+        if dry:
+            est = plannermod.estimate_tool_io_duration(s)
+            self.log(
+                "dry.tool_io",
+                action=s["action"],
+                pin=s.get("pin"),
+                value=s.get("value"),
+                estimateS=est,
+            )
+            self.total += est
+            return
+        self._check_live()
+        msg, snap = self.panel.tool_io_pin_step(s, sleep_fn=self._sleep_checking)
+        tg = snap["tgpio"]
+        self.log(
+            "tool_io.pin",
+            action=s["action"],
+            pin=s.get("pin"),
+            value=s.get("value"),
+            rail24v=tg["rail24v"],
+            digitIn=tg["digitIn"],
+            digitOut=tg["digitOut"],
+            message=msg,
+        )
 
     def _follow_path(self, program, s):
         """Execute a recorded continuous freedrive path after whole-path pre-execution safety checking.
@@ -1608,6 +1747,30 @@ def describe(s):
             mass = (s.get("part") or {}).get("mass")
             return f"Grasp with {s['gripper']}" + (f", a {mass:g} kg part" if mass else "")
         return f"{'Open' if s['action'] == 'open' else 'Close'} {s['gripper']}"
+    if kind == "grip":
+        dev = "FlxiE2" if s.get("device", "flxie2") == "flxie2" else "FlxiV"
+        act = s.get("action", "open")
+        chk = " (verify grasp)" if s.get("expect_grasp") else ""
+        if dev == "FlxiE2":
+            if s.get("preset"):
+                pname = tool_io_mod.FLXIE2_PRESETS.get(s["preset"], {}).get("name", s["preset"])
+                return f"Grip {dev}: {pname}{chk}"
+            parts = []
+            if s.get("width_mm") is not None:
+                parts.append(f"{s['width_mm']:g} mm")
+            if s.get("force_a") is not None:
+                parts.append(f"{s['force_a']:g} A")
+            detail = f" ({', '.join(parts)})" if parts else ""
+            return f"Grip {dev} {act}{detail}{chk}"
+        verb = "suction ON" if act in ("grasp", "suction", "on") else ("release" if act in ("release", "open", "off") else act)
+        return f"Grip {dev} {verb}{chk}"
+    if kind == "tool_io":
+        act = s.get("action", "set_pin")
+        if act == "rail_24v":
+            return f"Tool I/O: 24 V rail {'ON' if s.get('value') else 'OFF'}"
+        if act == "wait_pin":
+            return f"Tool I/O: wait TGPIO DI{s.get('pin', 0)} = {s.get('value', 1)} ({s.get('timeout_s', 5.0):g} s)"
+        return f"Tool I/O: set TGPIO DO{s.get('pin', 0)} = {s.get('value', 1)}"
     if kind == "count":
         if s.get("to") is None:
             return f"Count {s['pattern']} on to its next slot"
