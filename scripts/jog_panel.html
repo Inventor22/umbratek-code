@@ -3254,6 +3254,18 @@ if (CONFIG.model) {
 const jogPanel = window.jogPanel = {
   config: CONFIG, token: TOKEN, post, say, el, setText, refuse, stop: stopArm, stage: stageJoints,
   status: () => status, view: () => view, settings: () => settings, listeners: [],
+  applyStage7(s7) {
+    if (!status || !s7) return;
+    status = {...status, stage7: s7};
+    if (s7.impedance && s7.impedance.active && status.live && status.enabled && !status.err && status.state !== 4) {
+      status.controlMode = {id: "cartesian_impedance", label: "Cartesian Impedance", torqueModeActive: true,
+        torqueAxisMask: (1 << (CONFIG.axis || 6)) - 1, source: s7.backend === "sim" ? "stage7_sim" : "stage7_rpc"};
+    }
+    render();
+    for (const listen of jogPanel.listeners) {
+      try { listen(status); } catch (e) { console.error(e); }
+    }
+  },
 };
 
 syncDragMode();

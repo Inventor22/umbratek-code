@@ -74,9 +74,12 @@ async function sendStage7(path, body, key) {
       if (key) P.refuse(key);
       return null;
     }
-    if (reply.stage7 && latestStatus) {
-      latestStatus = {...latestStatus, stage7: reply.stage7};
-      renderStage7(latestStatus);
+    if (reply.stage7) {
+      if (P.applyStage7) P.applyStage7(reply.stage7);
+      else if (latestStatus) {
+        latestStatus = {...latestStatus, stage7: reply.stage7};
+        renderStage7(latestStatus);
+      }
     }
     return reply;
   } catch (e) {
