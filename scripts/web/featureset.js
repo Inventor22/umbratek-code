@@ -490,6 +490,29 @@ function describeStep(s) {
       const mass = s.part && s.part.mass;
       return `${GRIP_WORDS[s.action] || s.action} ${s.gripper}${s.action === "grasp" && mass ? `, a ${fix(mass, 2)} kg part` : ""}`;
     }
+    case "grip": {
+      const dev = s.device === "flxiv" ? "FlxiV" : "FlxiE2";
+      const chk = s.expect_grasp ? " · verify grasp" : "";
+      if (dev === "FlxiE2") {
+        if (s.preset) {
+          const pMap = (P.config && P.config.toolIo && P.config.toolIo.presets) || {};
+          const pName = (pMap[s.preset] && pMap[s.preset].name) || s.preset;
+          return `Grip FlxiE2: ${pName}${chk}`;
+        }
+        const bits = [];
+        if (s.width_mm !== undefined) bits.push(`${fix(s.width_mm, 1)} mm`);
+        if (s.force_a !== undefined) bits.push(`${fix(s.force_a, 2)} A`);
+        return `Grip FlxiE2 ${s.action || "move"}${bits.length ? ` (${bits.join(", ")})` : ""}${chk}`;
+      }
+      const verb = ["grasp", "suction", "on"].includes(s.action) ? "suction ON"
+        : ["release", "open", "off"].includes(s.action) ? "release" : s.action;
+      return `Grip FlxiV ${verb}${chk}`;
+    }
+    case "tool_io": {
+      if (s.action === "rail_24v") return `Tool I/O: 24 V rail ${s.value ? "ON" : "OFF"}`;
+      if (s.action === "wait_pin") return `Tool I/O: wait TGPIO DI${s.pin ?? 0} = ${s.value ?? 1} (${fix(s.timeout_s ?? 5, 1)} s)`;
+      return `Tool I/O: set TGPIO DO${s.pin ?? 0} = ${s.value ?? 1}`;
+    }
     case "count":
       if (s.to === undefined) return `Count ${s.pattern} on to its next slot`;
       return s.to === 1 ? `Count ${s.pattern} back to slot 1` : `Set ${s.pattern}'s counter to slot ${s.to}`;
@@ -615,6 +638,16 @@ function stepBadge(s) {
     const fTxt = fz === 0 ? "0 N Z" : `${fz > 0 ? "+" : "\u2212"}${fix(Math.abs(fz), Number.isInteger(fz) ? 0 : 1)} N Z`;
     return el("span", "step-badge badge-compliant", `COMPLIANT · ${pName} · ${fTxt}`);
   }
+  if (s.type === "grip") {
+    const dev = s.device === "flxiv" ? "FLXIV" : "FLXIE2";
+    const lbl = s.preset ? s.preset.replace(/_/g, " ").toUpperCase() : String(s.action || "open").toUpperCase();
+    return el("span", "step-badge badge-grip", `GRIP · ${dev} · ${lbl}${s.expect_grasp ? " · CHECK" : ""}`);
+  }
+  if (s.type === "tool_io") {
+    const lbl = s.action === "rail_24v" ? `24V ${s.value ? "ON" : "OFF"}`
+      : `${s.action === "wait_pin" ? "WAIT DI" : "SET DO"}${s.pin ?? 0}=${s.value ?? 1}`;
+    return el("span", "step-badge badge-toolio", `TGPIO · ${lbl}`);
+  }
   return null;
 }
 
@@ -627,6 +660,16 @@ function stepCue(s) {
   if (s.type === "compliant") {
     return `K_z ${fix(s.k_z_n_m ?? 400, 0)} N/m · ${fix(s.max_duration_s ?? 10, 1)} s · `
       + `${s.on_guard_trip === "fault" ? "fault on trip" : "retryable"}`;
+  }
+  if (s.type === "grip") {
+    const bits = [];
+    if (s.width_mm !== undefined) bits.push(`${fix(s.width_mm, 0)} mm`);
+    if (s.force_a !== undefined) bits.push(`${fix(s.force_a, 2)} A`);
+    bits.push(`timeout ${fix(s.timeout_s ?? 3, 1)} s`);
+    return bits.join(" · ");
+  }
+  if (s.type === "tool_io") {
+    return s.action === "wait_pin" ? `line 2 /dev/ttyUT1 · timeout ${fix(s.timeout_s ?? 5, 1)} s` : "line 2 /dev/ttyUT1";
   }
   if (s.type === "move" && s.pattern !== undefined && s.slot === undefined && cell && cell.patterns[s.pattern]) {
     const next = (status && status.counters && status.counters[s.pattern]) || 1;
@@ -829,6 +872,8 @@ const SHOWN = {
   joint: ["stepTarget", "back", "speed"], line: ["stepTarget", "back", "speed"], planned: ["stepTarget", "back", "speed"],
   follow_path: ["stepPath", "followPath"],
   compliant: ["stepCompPreset", "compliant", "stepCompGuard"],
+  grip: ["stepGripDev", "grip"],
+  tool_io: ["stepToolIoAction", "toolIo"],
   learned: ["near", "stepTarget", "stepSkill", "learned", "speed"], wait: ["seconds"],
   waitInput: ["stepIoLine", "stepIoBit", "stepValue", "timeout"], set: ["stepIoLine", "stepIoBit", "stepValue"],
   pulse: ["stepIoLine", "stepIoBit", "seconds"], halt: ["stepText"], comment: ["stepText"],
@@ -841,12 +886,24 @@ function renderComposer() {
   const type = $("stepType").value;
   const shown = SHOWN[type] || [];
   for (const id of ["stepTarget", "stepSkill", "stepIoLine", "stepIoBit", "stepValue", "stepText", "stepGrip",
-    "stepGripper", "stepPattern", "stepCount", "stepPath", "stepCompPreset", "stepCompGuard"]) {
+    "stepGripper", "stepPattern", "stepCount", "stepPath", "stepCompPreset", "stepCompGuard",
+    "stepGripDev", "stepToolIoAction"]) {
     $(id).hidden = !shown.includes(id);
   }
   for (const node of $("composer").querySelectorAll("[data-for]")) node.hidden = !shown.includes(node.dataset.for);
+  if (type === "grip") {
+    const isE2 = gripDev.value !== "flxiv";
+    for (const node of $("composer").querySelectorAll("[data-for='gripFlxie2']")) node.hidden = !isE2;
+  }
+  if (type === "tool_io") {
+    const tioAct = $("stepToolIoAction").value;
+    $("stepToolIoPin").closest("label").hidden = tioAct === "rail_24v";
+    $("stepToolIoTimeout").closest("label").hidden = tioAct !== "wait_pin";
+  }
   $("quickFollowPath").classList.toggle("quick-active", type === "follow_path");
   $("quickCompliant").classList.toggle("quick-active", type === "compliant");
+  $("quickGrip").classList.toggle("quick-active", type === "grip");
+  $("quickToolIo").classList.toggle("quick-active", type === "tool_io");
   $("stepPart").closest("label").hidden = !(type === "gripper" && grip.value === "grasp");
   setText($("stepSpeedUnit"), type === "line" ? "mm/s" : "°/s");
   $("stepSpeed").max = type === "line" ? "1000" : "120";
@@ -906,6 +963,35 @@ function composedStep() {
         success_condition: $("stepCompCond").value || "contact_settle",
         on_guard_trip: compGuard.value || "fail",
       };
+    }
+    case "grip": {
+      const dev = gripDev.value || "flxie2";
+      const act = $("stepGripAction").value || (dev === "flxie2" ? "grasp" : "suction");
+      const step = {
+        type: "grip",
+        device: dev,
+        action: dev === "flxiv" && act === "close" ? "suction" : act,
+        expect_grasp: Boolean($("stepGripExpect").checked),
+        timeout_s: num("stepGripTimeout") || 3.0,
+      };
+      if (dev === "flxie2") {
+        const pid = $("stepGripPreset").value;
+        if (pid) {
+          step.preset = pid;
+          if (act === "grasp" || act === "close") step.action = "preset";
+        } else {
+          step.width_mm = num("stepGripWidth");
+          step.force_a = num("stepGripForce");
+        }
+      }
+      return step;
+    }
+    case "tool_io": {
+      const act = $("stepToolIoAction").value || "set_pin";
+      const step = {type: "tool_io", action: act, value: Number($("stepToolIoVal").value)};
+      if (act !== "rail_24v") step.pin = Math.round(num("stepToolIoPin"));
+      if (act === "wait_pin") step.timeout_s = num("stepToolIoTimeout") || 5.0;
+      return step;
     }
     case "joint":
     case "line":
@@ -978,6 +1064,8 @@ const compPreset = choice("stepCompPreset", (presetId) => {
   $("stepCompKz").value = String(Math.round(p.k_cart[2]));
 });
 const compGuard = choice("stepCompGuard");
+const gripDev = choice("stepGripDev", () => renderComposer());
+$("stepToolIoAction").addEventListener("change", () => renderComposer());
 $("quickFollowPath").addEventListener("click", () => {
   $("stepType").value = "follow_path";
   renderComposer();
@@ -987,6 +1075,16 @@ $("quickCompliant").addEventListener("click", () => {
   $("stepType").value = "compliant";
   renderComposer();
   $("stepCompDz").focus();
+});
+$("quickGrip").addEventListener("click", () => {
+  $("stepType").value = "grip";
+  renderComposer();
+  $("stepGripAction").focus();
+});
+$("quickToolIo").addEventListener("click", () => {
+  $("stepType").value = "tool_io";
+  renderComposer();
+  $("stepToolIoAction").focus();
 });
 $("stepAdd").addEventListener("click", async (event) => {
   const step = composedStep();

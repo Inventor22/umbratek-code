@@ -268,6 +268,100 @@ export async function createArmView(host, options) {
   for (const mesh of actual.meshes) mesh.castShadow = true;
   actual.root.visible = false;  // until the first status arrives
   scene.add(actual.root);
+
+  // Live 3D J6 flange quick-change tool & motorized gripper aperture preview (FlxiE2 parallel jaws / FlxiV cup).
+  const flangeToolGroup = new THREE.Group();
+  flangeToolGroup.name = "j6FlangeToolPreview";
+  const collarMat = new THREE.MeshStandardMaterial({color: 0x2c3036, roughness: 0.45, metalness: 0.55});
+  const bodyMat = new THREE.MeshStandardMaterial({color: 0x3b4048, roughness: 0.4, metalness: 0.45});
+  const jawMat = new THREE.MeshStandardMaterial({color: 0xd9d4ca, roughness: 0.35, metalness: 0.5});
+  const jawTipMat = new THREE.MeshStandardMaterial({
+    color: 0x5ec683, emissive: 0x5ec683, emissiveIntensity: 0.25, roughness: 0.4, metalness: 0.2,
+  });
+  const partMat = new THREE.MeshStandardMaterial({
+    color: 0xf2aa3c, emissive: 0xf2aa3c, emissiveIntensity: 0.35, roughness: 0.35, metalness: 0.15,
+  });
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.038, 0.018, 28).rotateX(Math.PI / 2), collarMat);
+  collar.position.z = 0.009;
+  flangeToolGroup.add(collar);
+
+  const flxie2Group = new THREE.Group();
+  const housing = new THREE.Mesh(new THREE.BoxGeometry(0.116, 0.044, 0.036), bodyMat);
+  housing.position.z = 0.036;
+  const railSlot = new THREE.Mesh(new THREE.BoxGeometry(0.106, 0.014, 0.006), collarMat);
+  railSlot.position.z = 0.055;
+  flxie2Group.add(housing, railSlot);
+
+  const makeJaw = (sign) => {
+    const g = new THREE.Group();
+    const finger = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.022, 0.054), jawMat);
+    finger.position.set(sign * 0.006, 0, 0.084);
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.020, 0.030), jawTipMat);
+    pad.position.set(sign * 0.001, 0, 0.095);
+    g.add(finger, pad);
+    return g;
+  };
+  const leftJaw = makeJaw(-1);
+  const rightJaw = makeJaw(1);
+  const graspedPart = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.012, 0.012, 0.038, 20).rotateX(Math.PI / 2), partMat,
+  );
+  graspedPart.position.z = 0.096;
+  graspedPart.visible = false;
+  flxie2Group.add(leftJaw, rightJaw, graspedPart);
+  flangeToolGroup.add(flxie2Group);
+
+  const flxivGroup = new THREE.Group();
+  const vacBody = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 0.044, 24).rotateX(Math.PI / 2), bodyMat);
+  vacBody.position.z = 0.040;
+  const vacCupMat = new THREE.MeshStandardMaterial({
+    color: 0x4fd1c5, emissive: 0x4fd1c5, emissiveIntensity: 0.2, roughness: 0.4, metalness: 0.15,
+  });
+  const vacCup = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.014, 0.024, 24).rotateX(Math.PI / 2), vacCupMat);
+  vacCup.position.z = 0.074;
+  flxivGroup.add(vacBody, vacCup);
+  flxivGroup.visible = false;
+  flangeToolGroup.add(flxivGroup);
+
+  const flangeRotor = actual.rotors[actual.rotors.length - 1];
+  if (flangeRotor) flangeRotor.add(flangeToolGroup);
+  let toolIoKey = "";
+  const applyFlangeTool = (tio, markDirty = true) => {
+    if (!tio) return;
+    const active = tio.activeTool || "flxie2";
+    const e2 = tio.flxie2 || {};
+    const fv = tio.flxiv || {};
+    const apertureMm = Math.max(0, Math.min(100, Number(e2.posCurrentMm ?? 85)));
+    const grasped = Boolean(e2.graspDetected);
+    const moving = e2.graspState === 1;
+    const e2On = Boolean(e2.connected);
+    const vacHold = Boolean(fv.vacuumHold);
+    const vacOn = Boolean(fv.suctionOn);
+    const key = `${active}|${apertureMm.toFixed(1)}|${grasped}|${moving}|${e2On}|${vacHold}|${vacOn}`;
+    if (key === toolIoKey) return;
+    toolIoKey = key;
+    const showVac = active === "flxiv";
+    flxie2Group.visible = !showVac;
+    flxivGroup.visible = showVac;
+    const halfGapM = Math.max(0.002, (apertureMm / 1000) * 0.5);
+    leftJaw.position.x = -halfGapM;
+    rightJaw.position.x = halfGapM;
+    const tipColor = !e2On ? 0x6c7078 : grasped ? 0x5ec683 : moving ? 0xf2aa3c : 0x8fb3d9;
+    jawTipMat.color.setHex(tipColor);
+    jawTipMat.emissive.setHex(tipColor);
+    jawTipMat.emissiveIntensity = grasped ? 0.65 : moving ? 0.55 : 0.18;
+    graspedPart.visible = grasped && !showVac;
+    if (grasped) {
+      const partRadius = Math.max(0.004, Math.min(0.044, halfGapM * 0.96));
+      graspedPart.scale.set(partRadius / 0.012, partRadius / 0.012, 1);
+    }
+    const cupColor = vacHold ? 0x5ec683 : vacOn ? 0xf2aa3c : 0x7a828c;
+    vacCupMat.color.setHex(cupColor);
+    vacCupMat.emissive.setHex(cupColor);
+    vacCupMat.emissiveIntensity = vacHold ? 0.65 : vacOn ? 0.45 : 0.12;
+    if (markDirty) dirty = true;
+  };
+  applyFlangeTool({activeTool: "flxie2", flxie2: {connected: true, posCurrentMm: 85, graspDetected: false, graspState: 0}}, false);
   const ghost = buildArm(model, geometries, ghostOk, null);
   for (const mesh of ghost.meshes) {
     mesh.renderOrder = 2;
@@ -1519,6 +1613,10 @@ export async function createArmView(host, options) {
       if (JSON.stringify(next) === JSON.stringify(fault)) return;
       fault = next;
       if (shown) updateGhost();
+    },
+    // Live J6 flange gripper aperture & vacuum indicator synced from /api/status tool_io telemetry.
+    setToolIo(tio) {
+      applyFlangeTool(tio);
     },
     // What dragging in the view moves: "joints" (a ring per joint) or "tool" (the gizmo at the flange).
     setMode(next) {

@@ -80,12 +80,24 @@ Q_HOME_DEFAULT_RAD = tuple(
 
 # ---- Pure-Python UTRC / ADRA framing & CRC-16/Modbus --------------------------------------------------------------
 
+def _build_crc16_table():
+    tbl = []
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            c = (c >> 1) ^ (0xA001 if (c & 1) else 0)
+        tbl.append(c)
+    return tuple(tbl)
+
+
+_CRC16_TABLE = _build_crc16_table()
+
+
 def crc16_modbus(data: bytes) -> int:
     crc = 0xFFFF
+    tbl = _CRC16_TABLE
     for b in data:
-        crc ^= b
-        for _ in range(8):
-            crc = (crc >> 1) ^ (0xA001 if (crc & 1) else 0)
+        crc = (crc >> 8) ^ tbl[(crc ^ b) & 0xFF]
     return crc
 
 
@@ -287,6 +299,7 @@ def write_stage7_sealed_payload_json(path, cal_sha256: str, mass_kg: float, com_
 
 def make_stage7_config(plant, *, server_dir, lock_path, cal_path, cal_sha256,
                        health_file=None, payload_path=None, payload_sha256=None,
+                       aux_tgpio=None, aux_cgpio=None,
                        period_ns: int = 2_500_000,
                        bind_address: str = "127.0.0.1",
                        allowed_peers=None,
@@ -314,6 +327,24 @@ def make_stage7_config(plant, *, server_dir, lock_path, cal_path, cal_sha256,
         "collision_action": str(collision_action),
         "table_z_min_mm": float(table_z_min_mm),
     }
+    if aux_tgpio is not None:
+        s4a["aux_tgpio"] = {
+            "enabled": True,
+            "device": aux_tgpio.slave_path,
+            "device_rdev": list(aux_tgpio.rdev),
+            "poll_period_ms": int(getattr(aux_tgpio, "poll_period_ms", 50)),
+            "transaction_timeout_ms": int(getattr(aux_tgpio, "transaction_timeout_ms", 150)),
+            "gpio_id": int(getattr(aux_tgpio, "gpio_id", 1)),
+        }
+    if aux_cgpio is not None:
+        s4a["aux_cgpio"] = {
+            "enabled": True,
+            "device": aux_cgpio.slave_path,
+            "device_rdev": list(aux_cgpio.rdev),
+            "poll_period_ms": int(getattr(aux_cgpio, "poll_period_ms", 50)),
+            "transaction_timeout_ms": int(getattr(aux_cgpio, "transaction_timeout_ms", 150)),
+            "gpio_id": int(getattr(aux_cgpio, "gpio_id", 1)),
+        }
     s5 = {
         "allow_freedrive": True,
         "calibration_model": str(cal_path),
@@ -1027,6 +1058,162 @@ class MujocoAdraPlant:
                     self._reply(frame)
 
 
+# ---- Second Linux PTY Pair: RS-485 Line 2 (/dev/ttyUT1) TGPIO / FlxiE2 / FlxiV Emulator --------------------------
+
+class AuxTgpioPlant:
+    """Stateful Linux PTY emulator for RS-485 line 2 (`/dev/ttyUT1`: TGPIO id=1, FlxiE2 id=101, FlxiV id=102).
+
+    Connects directly to the unmodified C++ Stage 7 `AuxIoManager` (`stage4a.aux_tgpio`) over a real PTY pair,
+    reusing `tools/utra_sim.py`'s `AuxLine2Bus` so wire behavior is 100% identical between offline simulator tests
+    and real C++ `AuxIoManager` parity tests. Supports `silent = True` to test stalled-tool-bus RT isolation.
+    """
+
+    def __init__(self, *, digit_in: int = 0x0000, workpiece_mm=None, seal_present: bool = False,
+                 tgpio_present: bool = True, flxie2_present: bool = True, flxiv_present: bool = True,
+                 rail_24v: bool = True, poll_period_ms: int = 50, transaction_timeout_ms: int = 150,
+                 gpio_id: int = 1):
+        if os.name == "nt":
+            raise RuntimeError("AuxTgpioPlant requires Linux/WSL2 PTYs (`pty.openpty`).")
+        import pty
+        import tty
+
+        sim_mod = repo.spine("utra_sim")
+        self.poll_period_ms = int(poll_period_ms)
+        self.transaction_timeout_ms = int(transaction_timeout_ms)
+        self.gpio_id = int(gpio_id)
+        self.bus = sim_mod.AuxLine2Bus(
+            tgpio_present=tgpio_present,
+            flxie2_present=flxie2_present,
+            flxiv_present=flxiv_present,
+            workpiece_mm=workpiece_mm,
+            seal_present=seal_present,
+            rail_24v=rail_24v,
+        )
+        self.bus.digit_in = int(digit_in) & 0xFFFF
+
+        self.master, slave_fd = pty.openpty()
+        self.slave_path = os.ttyname(slave_fd)
+        tty.setraw(slave_fd)
+        os.close(slave_fd)
+        st = os.stat(self.slave_path)
+        self.rdev = [os.major(st.st_rdev), os.minor(st.st_rdev)]
+        tty.setraw(self.master)
+
+        self.lock = threading.Lock()
+        self.stop_evt = threading.Event()
+        self.silent = False
+        self.frames_rx = 0
+        self.frames_tx = 0
+        self._last_tick = time.monotonic()
+        self._thread = threading.Thread(target=self._loop, name="aux-tgpio-pty", daemon=True)
+        self._thread.start()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+
+    def close(self):
+        self.stop_evt.set()
+        self._thread.join(timeout=2.0)
+        try:
+            os.close(self.master)
+        except OSError:
+            pass
+
+    def _advance_locked(self):
+        now = time.monotonic()
+        dt = now - self._last_tick
+        if dt > 0.0:
+            rem = dt
+            while rem > 0.0:
+                step = min(0.05, rem)
+                self.bus.tick(step)
+                rem -= step
+            self._last_tick = now
+
+    def set_workpiece(self, width_mm=None, *, seal_present=None):
+        with self.lock:
+            self._advance_locked()
+            self.bus.flxie2["workpiece_mm"] = None if width_mm is None else float(width_mm)
+            if seal_present is not None:
+                self.bus.flxiv["seal_present"] = bool(seal_present)
+
+    def set_digit_in(self, mask: int):
+        with self.lock:
+            self._advance_locked()
+            self.bus.digit_in = int(mask) & 0xFFFF
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            self._advance_locked()
+            snap = self.bus.snapshot()
+            snap["frames_rx"] = self.frames_rx
+            snap["frames_tx"] = self.frames_tx
+            snap["silent"] = self.silent
+            return snap
+
+    def _send_all(self, data: bytes):
+        view = memoryview(data)
+        while view and not self.stop_evt.is_set():
+            try:
+                n = os.write(self.master, view)
+                if n <= 0:
+                    time.sleep(0.0005)
+                    continue
+                view = view[n:]
+            except OSError as exc:
+                if exc.errno in (errno.EINTR, errno.EAGAIN):
+                    time.sleep(0.0005)
+                    continue
+                raise
+
+    def _reply(self, f: dict):
+        with self.lock:
+            self._advance_locked()
+            self.frames_rx += 1
+            if self.silent:
+                return
+            dst, cmd, wr, data = f["dst"], f["cmd"], f["write"], f["data"]
+            ok, payload = self.bus.handle_inner(dst, cmd, wr, data)
+            if not ok:
+                return
+            self.frames_tx += 1
+            self._send_all(encode_adra_frame(dst, 0xAA, cmd, payload, write=wr, state=False))
+
+    def _loop(self):
+        buf = bytearray()
+        while not self.stop_evt.is_set():
+            try:
+                r, _, _ = select.select([self.master], [], [], 0.05)
+            except OSError as exc:
+                if exc.errno == errno.EINTR:
+                    continue
+                break
+            if not r:
+                continue
+            try:
+                chunk = os.read(self.master, 512)
+            except OSError as exc:
+                if exc.errno in (errno.EIO, errno.EAGAIN, errno.EINTR):
+                    time.sleep(0.001)
+                    continue
+                break
+            if not chunk:
+                time.sleep(0.001)
+                continue
+            buf.extend(chunk)
+            while len(buf) >= 4:
+                total = (buf[2] & 0x7F) + 5
+                if len(buf) < total:
+                    break
+                frame = decode_adra_frame(bytes(buf[:total]))
+                del buf[:total]
+                if frame is not None:
+                    self._reply(frame)
+
+
 # ---- Native RPC HTTP bridge (uses scripts/loopback_http.Server so zero DNS lookups) -------------------------------
 
 class NativeRpcHttpBridge:
@@ -1112,6 +1299,7 @@ class Stage7ControllerHarness:
     """
 
     def __init__(self, plant: MujocoAdraPlant, *, server_dir=None, build_dir: str = DEFAULT_BUILD_DIR,
+                 aux_tgpio=None, aux_cgpio=None,
                  period_ns: int = 2_500_000, bind_address: str = "127.0.0.1", allowed_peers=None,
                  command_port: int = 0, status_10hz_port: int = 0, status_100hz_port: int = 0,
                  config_10hz_port: int = 0, k_coul=STAGE7_DEFAULT_K_COUL, cogging_ff_scale: float = 0.85,
@@ -1119,6 +1307,8 @@ class Stage7ControllerHarness:
                  preload_sealed_payload: bool = False, payload_source: str = "cad-scale-verified",
                  http_rpc_port=None):
         self.plant = plant
+        self.aux_tgpio = aux_tgpio
+        self.aux_cgpio = aux_cgpio
         self.server_dir = find_umbratek_server_dir(server_dir)
         self.build_dir = build_dir
         self.period_ns = int(period_ns)
@@ -1186,6 +1376,8 @@ class Stage7ControllerHarness:
             health_file=self._tmp / "health.json",
             payload_path=self.payload_path,
             payload_sha256=self.payload_sha256,
+            aux_tgpio=self.aux_tgpio,
+            aux_cgpio=self.aux_cgpio,
             period_ns=self.period_ns,
             bind_address=self.bind_address,
             allowed_peers=self.allowed_peers,
@@ -1355,6 +1547,33 @@ class Stage7ControllerHarness:
         if dec is None or dec["cmd"] != (cmd & 0x7F):
             raise RuntimeError(f"Malformed UTRC reply for cmd 0x{cmd:02X}: {buf[:total].hex()}")
         return int(dec["state"]), dec["data"]
+
+    def open_sdk_client(self):
+        """Open a real `ut_sdk_python` `_ArmApiBase` TCP client against this controller's `command_port`."""
+        self.close_cmd_sock()
+        sdk_root = str(Path(repo.SDK))
+        if sdk_root not in sys.path:
+            sys.path.insert(0, sdk_root)
+        from base.arm_api_base import _ArmApiBase
+        from common.socket_tcp import SocketTcp
+
+        port = int(self.endpoints["tcp_bridge"]["command_port"])
+        sock = SocketTcp(self.bind_address, port)
+        if sock.is_error() != 0:
+            raise RuntimeError(f"SocketTcp failed for {self.bind_address}:{port}")
+
+        class _PortUtraApiTcp(_ArmApiBase):
+            def __init__(self, fp):
+                self.socket_fp = fp
+                _ArmApiBase.__init__(self, fp)
+
+            def close(self):
+                try:
+                    self.socket_fp.close()
+                except Exception:
+                    pass
+
+        return _PortUtraApiTcp(sock)
 
     def set_motion_enable(self, enable: bool) -> int:
         st, _ = self.utrc_request(1, 0x21, bytes([8, 1 if enable else 0]))

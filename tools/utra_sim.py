@@ -78,7 +78,9 @@ NAMES = {0x0C: "RESET_ERR", 0x20: "MOTION_MODE", 0x21: "MOTION_ENABLE", 0x22: "B
          0x26: "CMD_NUM", 0x30: "MOVET_LINE", 0x31: "MOVET_LINEB", 0x38: "MOVEJ_P2P", 0x3A: "MOVEJ_HOME",
          0x3B: "MOVE_SLEEP", 0x3D: "MOVES_JOINT", 0x40: "TCP_JERK", 0x41: "TCP_MAXACC", 0x42: "JOINT_JERK",
          0x43: "JOINT_MAXACC", 0x44: "TCP_OFFSET", 0x45: "LOAD_PARAM", 0x46: "GRAVITY_DIR", 0x47: "COLLIS_SENS",
-         0x48: "TEACH_SENS", 0x61: "UTRC_INT32_NOW"}
+         0x48: "TEACH_SENS", 0x60: "UTRC_INT8_NOW", 0x61: "UTRC_INT32_NOW", 0x62: "UTRC_FP32_NOW",
+         0x63: "UTRC_INT8N_NOW", 0x64: "UTRC_INT8_QUE", 0x65: "UTRC_INT32_QUE", 0x66: "UTRC_FP32_QUE",
+         0x67: "UTRC_INT8N_QUE", 0x6A: "UTRC_U8FP32_NOW", 0x6B: "UTRC_FP32N_NOW", 0x6E: "GPIO_IN", 0x6F: "GPIO_OU"}
 
 # From the capture (see the module's docstring and tools/capture/fit_sim.py).
 START_DELAY_JOINT_S = 0.020  # joint moves: fit over the capture's 43 joint moves
@@ -438,6 +440,597 @@ def invert(T):
     return [Rt[0] + [t[0]], Rt[1] + [t[1]], Rt[2] + [t[2]], [0.0, 0.0, 0.0, 1.0]]
 
 
+class AuxWriteMotion:
+    """Motion-synchronized queued UTRC aux write (0x64..0x67): executes immediately when popped in queue order."""
+    def __init__(self, line, dev_id, reg, data):
+        self.label = f"UTRC_QUE(line={line},id={dev_id},reg=0x{reg:02x})"
+        self.line, self.dev_id, self.reg, self.data = int(line), int(dev_id), int(reg), bytes(data)
+        self.duration = 0.0
+
+
+# ---- J6 Tool-I/O RS-485 line 2 (/dev/ttyUT1) stateful device bus --------------------------------------------
+# Emulates the three devices on RS485_LINE.TGPIO = 2 with exact UTRC register parity against ut_sdk_python
+# (UtraFlxiE2Api id=101, UtraFlxiVApi id=102, TGPIO id=1) and umbratek-server's C++ AuxIoManager:
+#   - id=1   TGPIO  (16-bit digital IN/OUT, FUNCTRL 0x10 bit 0 = 24 V rail enable, 2 analog channels)
+#   - id=101 FlxiE2 (parallel motorized gripper: 0..100 mm stroke, position/current mode, UNLOCK_FUN 0x22,
+#                    SENSER1 0x60 [grasp_state, pos_mm, curr_a, force_n], object-caught current spike)
+#   - id=102 FlxiV  (vacuum gripper: suction/release, pressure_kpa, SENSER1 0x60 [suction_state, kpa, vac%, curr_a])
+
+FLXIE2_ID = 101
+FLXIV_ID = 102
+TGPIO_ID = 1
+FORBIDDEN_AUX_WRITE_REGS = (0x0B, 0x0D, 0x0E)
+
+
+def _clamp(val, lo, hi):
+    return max(lo, min(hi, float(val)))
+
+
+class AuxLine2Bus:
+    """Stateful RS-485 line-2 (TGPIO / FlxiE2 / FlxiV) protocol & physics model.
+
+    Shared by both `tools/utra_sim.py` (in-process TCP UTRC pass-through) and `brain/twin/adra_plant.py`
+    (`AuxTgpioPlant` Linux PTY slave wired to the unmodified C++ Stage 7 `AuxIoManager`).
+    """
+
+    def __init__(self, *, inputs_ref=None, outputs_ref=None, tgpio_present=True, flxie2_present=True,
+                 flxiv_present=True, workpiece_mm=None, seal_present=False, rail_24v=True):
+        self._inputs_ref = inputs_ref
+        self._outputs_ref = outputs_ref
+        self._digit_in = 0
+        self._digit_out = 0
+        self.tgpio_present = bool(tgpio_present)
+        self.tgpio_fun_ctrl = 0x0001 if rail_24v else 0x0000  # bit 0 = 24 V J6 tool power rail
+        self.tgpio_fun_gpio = 0
+        self.tgpio_error = 0
+        self.tgpio_temp_limit = [-10, 80]
+        self.tgpio_volt_limit = [18, 28]
+        self.tgpio_curr_limit = 3.0
+        self.tgpio_analog_override = None
+
+        self.flxie2 = {
+            "present": bool(flxie2_present),
+            "uuid": b"FLXIE2-SIM01",
+            "sw": b"FLXIE2-v2.1 ",
+            "hw": b"HW-E2-100MM ",
+            "motion_mode": 1,       # 1=position, 3=current, 0=idle
+            "motion_enable": 0,     # 0=off, 1=enabled
+            "unlock_fun": 0,        # 0x22 UNLOCK_FUN
+            "pos_target": 85.0,     # mm (0..100)
+            "pos_current": 85.0,    # mm (0..100)
+            "vel_limit_min": -120.0,
+            "vel_limit_max": 120.0, # mm/s
+            "curr_limit": 1.5,      # A (0.1..2.5)
+            "tau_target": 0.0,      # A (mode 3)
+            "tau_current": 0.0,     # A
+            "tau_limit_min": -1.5,
+            "tau_limit_max": 1.5,
+            "grasp_state": 0,       # 0=idle/open, 1=moving, 2=grasped, 3=closed_empty
+            "error_code": 0,
+            "temp_driver": 32.0,
+            "temp_motor": 34.0,
+            "temp_limit": [-10, 80],
+            "volt_limit": [18, 28],
+            "pos_pidp": 20.0,
+            "pos_smooth_cyc": 3,
+            "tau_pidp": 8.0,
+            "tau_pidi": 2.0,
+            "tau_smooth_cyc": 2,
+            "pos_adrc": {3: 100.0, 9: 1.0, 10: 0.5, 12: 0.01, 14: 0.2},
+            "tau_adrc": {3: 50.0, 9: 0.8, 10: 0.3, 12: 0.01, 14: 0.1},
+            "workpiece_mm": float(workpiece_mm) if workpiece_mm is not None else None,
+        }
+
+        self.flxiv = {
+            "present": bool(flxiv_present),
+            "uuid": b"FLXIV-SIM001",
+            "sw": b"FLXIV-v1.4  ",
+            "hw": b"HW-V-PUMP01 ",
+            "motion_mode": 0,       # 0=idle/vent, 1=suction, 2=blow-off
+            "motion_enable": 0,     # 0=off, 1=active
+            "pressure_kpa": 0.0,    # 0.0 (atm) .. -75.0 kPa (vacuum)
+            "suction_state": 0,     # 0=released, 1=pumping_no_seal, 2=holding, 3=venting
+            "error_code": 0,
+            "temp_driver": 30.5,
+            "temp_motor": 33.0,
+            "temp_limit": [-10, 80],
+            "volt_limit": [18, 28],
+            "seal_present": bool(seal_present),
+        }
+
+        self.writes_seen = 0
+        self.reads_seen = 0
+
+    @property
+    def rail_24v_on(self):
+        return bool(self.tgpio_fun_ctrl & 0x0001)
+
+    @property
+    def digit_in(self):
+        return int(self._inputs_ref[2]) if self._inputs_ref is not None else self._digit_in
+
+    @digit_in.setter
+    def digit_in(self, val):
+        v = int(val) & 0xFFFF
+        if self._inputs_ref is not None:
+            self._inputs_ref[2] = v
+        else:
+            self._digit_in = v
+
+    @property
+    def digit_out(self):
+        return int(self._outputs_ref[2]) if self._outputs_ref is not None else self._digit_out
+
+    @digit_out.setter
+    def digit_out(self, val):
+        v = int(val) & 0xFFFF
+        if self._outputs_ref is not None:
+            self._outputs_ref[2] = v
+        else:
+            self._digit_out = v
+
+    def _flxie2_bus_curr(self):
+        e2 = self.flxie2
+        if not (e2["present"] and self.rail_24v_on):
+            return 0.0
+        return 0.08 + abs(e2["tau_current"])
+
+    def _flxiv_bus_curr(self):
+        fv = self.flxiv
+        if not (fv["present"] and self.rail_24v_on):
+            return 0.0
+        return 0.45 if (fv["motion_enable"] and fv["motion_mode"] in (1, 2)) else 0.05
+
+    def tgpio_bus_volt(self):
+        return 24.05 if self.rail_24v_on else 0.0
+
+    def tgpio_bus_curr(self):
+        if not self.rail_24v_on:
+            return 0.0
+        return round(0.10 + self._flxie2_bus_curr() + self._flxiv_bus_curr(), 3)
+
+    def tgpio_analog(self):
+        if self.tgpio_analog_override is not None:
+            return list(self.tgpio_analog_override)
+        return [round(self.tgpio_bus_volt(), 3), round(self.tgpio_bus_curr(), 3)]
+
+    def gpio_snapshot_wire(self, is_input):
+        """Wire payload matching C++ AuxChannelWorker::poll_gpio_once (0x60=IN, 0x61=OUT)."""
+        dig = self.digit_in if is_input else self.digit_out
+        analogs = self.tgpio_analog() if is_input else []
+        payload = struct.pack(">IIB", self.tgpio_fun_ctrl & 0xFFFFFFFF, dig & 0xFFFFFFFF, len(analogs))
+        for a in analogs:
+            payload += struct.pack(">f", float(a))
+        return payload
+
+    def tick(self, dt):
+        dt = max(0.0, min(0.25, float(dt)))
+        if dt <= 0.0:
+            return
+        # --- FlxiE2 parallel jaw travel & object-caught current spike ---
+        e2 = self.flxie2
+        if not self.rail_24v_on:
+            e2["motion_enable"] = 0
+            e2["tau_current"] = 0.0
+            e2["grasp_state"] = 0
+        elif e2["present"] and e2["motion_enable"] and e2["error_code"] == 0 and not e2["unlock_fun"]:
+            eff_lim = max(0.1, min(abs(e2["curr_limit"]), abs(e2["tau_limit_max"])))
+            speed = max(10.0, min(300.0, abs(e2["vel_limit_max"])))
+            wp = e2["workpiece_mm"]
+            if e2["motion_mode"] == 1:
+                tgt = _clamp(e2["pos_target"], 0.0, 100.0)
+                closing = tgt < e2["pos_current"] - 1e-4
+                eff_tgt = max(tgt, wp) if (wp is not None and tgt < wp and e2["pos_current"] >= wp - 1.5) else tgt
+                delta = eff_tgt - e2["pos_current"]
+                step = speed * dt
+                if abs(delta) <= step:
+                    e2["pos_current"] = eff_tgt
+                else:
+                    e2["pos_current"] += math.copysign(step, delta)
+                e2["pos_current"] = _clamp(e2["pos_current"], 0.0, 100.0)
+                if wp is not None and tgt <= wp - 0.5 and abs(e2["pos_current"] - wp) <= 0.6:
+                    e2["grasp_state"] = 2  # object caught!
+                    e2["tau_current"] = min(eff_lim, max(0.25, 0.85 * eff_lim))
+                elif abs(e2["pos_current"] - tgt) > 0.25:
+                    e2["grasp_state"] = 1  # moving
+                    e2["tau_current"] = 0.14 if closing else -0.14
+                elif tgt <= 1.0 and wp is None:
+                    e2["grasp_state"] = 3  # closed empty
+                    e2["tau_current"] = 0.06
+                else:
+                    e2["grasp_state"] = 0  # idle / open / at position
+                    e2["tau_current"] = 0.04
+            elif e2["motion_mode"] == 3:
+                cmd_curr = _clamp(e2["tau_target"], -eff_lim, eff_lim)
+                if abs(cmd_curr) < 0.05:
+                    e2["tau_current"] = 0.0
+                    e2["grasp_state"] = 0
+                elif cmd_curr > 0.0:
+                    stop_pos = wp if (wp is not None and e2["pos_current"] >= wp - 1.5) else 0.0
+                    if e2["pos_current"] > stop_pos + 0.25:
+                        e2["pos_current"] = max(stop_pos, e2["pos_current"] - speed * 0.75 * dt)
+                        e2["grasp_state"] = 1
+                        e2["tau_current"] = min(eff_lim, max(0.18, cmd_curr * 0.5))
+                    else:
+                        e2["pos_current"] = stop_pos
+                        if wp is not None and stop_pos == wp:
+                            e2["grasp_state"] = 2
+                            e2["tau_current"] = cmd_curr
+                        else:
+                            e2["grasp_state"] = 3
+                            e2["tau_current"] = min(eff_lim, cmd_curr * 0.45)
+                else:
+                    if e2["pos_current"] < 99.75:
+                        e2["pos_current"] = min(100.0, e2["pos_current"] + speed * 0.75 * dt)
+                        e2["grasp_state"] = 1
+                        e2["tau_current"] = cmd_curr * 0.4
+                    else:
+                        e2["pos_current"] = 100.0
+                        e2["grasp_state"] = 0
+                        e2["tau_current"] = -0.04
+            else:
+                e2["tau_current"] = 0.0
+                e2["grasp_state"] = 0
+        else:
+            e2["tau_current"] = 0.0
+            if e2["unlock_fun"] or not e2["motion_enable"]:
+                e2["grasp_state"] = 0
+
+        # --- FlxiV vacuum pressure dynamics ---
+        fv = self.flxiv
+        if not self.rail_24v_on:
+            fv["motion_enable"] = 0
+        if fv["present"] and self.rail_24v_on and fv["motion_enable"] and fv["error_code"] == 0 and fv["motion_mode"] == 1:
+            target_kpa = -72.0 if fv["seal_present"] else -12.0
+            rate = 180.0 * dt
+            diff = target_kpa - fv["pressure_kpa"]
+            fv["pressure_kpa"] = target_kpa if abs(diff) <= rate else fv["pressure_kpa"] + math.copysign(rate, diff)
+            fv["suction_state"] = 2 if (fv["seal_present"] and fv["pressure_kpa"] <= -45.0) else 1
+        else:
+            rate = (500.0 if (fv["motion_enable"] and fv["motion_mode"] == 2 and self.rail_24v_on) else 360.0) * dt
+            if abs(fv["pressure_kpa"]) <= rate:
+                fv["pressure_kpa"] = 0.0
+            else:
+                fv["pressure_kpa"] -= math.copysign(rate, fv["pressure_kpa"])
+            fv["suction_state"] = 3 if abs(fv["pressure_kpa"]) > 2.0 else 0
+
+    def handle_inner(self, dev_id, reg, write, data=b""):
+        """Process one RS-485 line-2 UTRC transaction `(dev_id, reg, write, data)` -> `(ok, payload_bytes)`."""
+        dev_id, reg = int(dev_id), int(reg)
+        if write and reg in FORBIDDEN_AUX_WRITE_REGS:
+            return False, b""
+        if dev_id == TGPIO_ID:
+            return self._handle_tgpio(reg, write, data)
+        if dev_id == FLXIE2_ID:
+            return self._handle_flxie2(reg, write, data)
+        if dev_id == FLXIV_ID:
+            return self._handle_flxiv(reg, write, data)
+        return False, b""
+
+    def _handle_tgpio(self, reg, write, data):
+        if not self.tgpio_present:
+            return False, b""
+        if write:
+            self.writes_seen += 1
+            if reg == 0x0C and len(data) >= 1:
+                self.tgpio_error = 0
+                return True, b""
+            if reg == 0x0F:
+                return True, b""
+            if reg == 0x10 and len(data) == 4:
+                self.tgpio_fun_ctrl = struct.unpack(">I", data)[0]
+                if not self.rail_24v_on:
+                    self.flxie2["motion_enable"] = 0
+                    self.flxie2["tau_current"] = 0.0
+                    self.flxie2["grasp_state"] = 0
+                    self.flxiv["motion_enable"] = 0
+                return True, b""
+            if reg == 0x11 and len(data) == 1:
+                self.tgpio_fun_gpio = data[0]
+                return True, b""
+            if reg == 0x13 and len(data) == 4:
+                val = struct.unpack(">I", data)[0]
+                mask, bits = (val >> 16) & 0xFFFF, val & 0xFFFF
+                self.digit_out = ((self.digit_out & ~mask) | (bits & mask)) if mask else bits
+                return True, b""
+            if reg == 0x18 and len(data) == 2:
+                self.tgpio_temp_limit = [struct.unpack(">b", data[0:1])[0], struct.unpack(">b", data[1:2])[0]]
+                return True, b""
+            if reg == 0x19 and len(data) == 2:
+                self.tgpio_volt_limit = [struct.unpack(">b", data[0:1])[0], struct.unpack(">b", data[1:2])[0]]
+                return True, b""
+            if reg == 0x1A and len(data) == 4:
+                self.tgpio_curr_limit = _clamp(struct.unpack(">f", data)[0], 0.1, 5.0)
+                return True, b""
+            return False, b""
+        self.reads_seen += 1
+        if reg == 0x01:
+            return True, b"UTGPIO-J6V51"
+        if reg == 0x02:
+            return True, b"TGPIO-1.8B01"
+        if reg == 0x03:
+            return True, b"HW-J6-POGO05"
+        if reg == 0x04:
+            return True, bytes([4, 4, 2, 0])
+        if reg == 0x10:
+            return True, struct.pack(">I", self.tgpio_fun_ctrl)
+        if reg == 0x11:
+            return True, bytes([self.tgpio_fun_gpio & 0xFF])
+        if reg == 0x12:
+            return True, struct.pack(">I", self.digit_in)
+        if reg == 0x13:
+            return True, struct.pack(">I", self.digit_out)
+        if reg == 0x18:
+            return True, struct.pack(">bb", *self.tgpio_temp_limit)
+        if reg == 0x19:
+            return True, struct.pack(">bb", *self.tgpio_volt_limit)
+        if reg == 0x1A:
+            return True, struct.pack(">f", self.tgpio_curr_limit)
+        if reg == 0x28:
+            return True, struct.pack(">f", 31.5)
+        if reg == 0x2A:
+            return True, struct.pack(">f", self.tgpio_bus_volt())
+        if reg == 0x2B:
+            return True, struct.pack(">f", self.tgpio_bus_curr())
+        if reg == 0x2F:
+            return True, bytes([self.tgpio_error & 0xFF])
+        if reg == 0x60:
+            return True, self.gpio_snapshot_wire(is_input=True)
+        if reg == 0x61:
+            return True, self.gpio_snapshot_wire(is_input=False)
+        return False, b""
+
+    def _handle_flxie2(self, reg, write, data):
+        e2 = self.flxie2
+        if not (e2["present"] and self.rail_24v_on):
+            return False, b""
+        if write:
+            self.writes_seen += 1
+            if reg == 0x0C and len(data) >= 1:
+                e2["error_code"] = 0
+                return True, b""
+            if reg == 0x0F:
+                return True, b""
+            if reg == 0x18 and len(data) == 2:
+                e2["temp_limit"] = [struct.unpack(">b", data[0:1])[0], struct.unpack(">b", data[1:2])[0]]
+                return True, b""
+            if reg == 0x19 and len(data) == 2:
+                e2["volt_limit"] = [struct.unpack(">b", data[0:1])[0], struct.unpack(">b", data[1:2])[0]]
+                return True, b""
+            if reg == 0x1A and len(data) == 4:
+                e2["curr_limit"] = _clamp(struct.unpack(">f", data)[0], 0.1, 2.5)
+                return True, b""
+            if reg == 0x20 and len(data) == 1:
+                if data[0] not in (0, 1, 3):
+                    return False, b""
+                e2["motion_mode"] = data[0]
+                return True, b""
+            if reg == 0x21 and len(data) == 1:
+                e2["motion_enable"] = 1 if data[0] else 0
+                if not e2["motion_enable"]:
+                    e2["tau_current"] = 0.0
+                    e2["grasp_state"] = 0
+                return True, b""
+            if reg == 0x22 and len(data) == 1:
+                e2["unlock_fun"] = 1 if data[0] else 0
+                if e2["unlock_fun"]:
+                    e2["tau_current"] = 0.0
+                    e2["grasp_state"] = 0
+                return True, b""
+            if reg == 0x30 and len(data) == 4:
+                e2["pos_target"] = _clamp(struct.unpack(">f", data)[0], 0.0, 100.0)
+                return True, b""
+            if reg == 0x35 and len(data) == 4:
+                e2["pos_pidp"] = struct.unpack(">f", data)[0]
+                return True, b""
+            if reg == 0x36 and len(data) == 1:
+                e2["pos_smooth_cyc"] = data[0]
+                return True, b""
+            if reg == 0x39 and len(data) == 5:
+                e2["pos_adrc"][data[0]] = struct.unpack(">f", data[1:5])[0]
+                return True, b""
+            if reg == 0x3F and len(data) >= 1:
+                e2["pos_current"] = 0.0
+                e2["pos_target"] = 0.0
+                return True, b""
+            if reg == 0x42 and len(data) == 4:
+                e2["vel_limit_max"] = _clamp(struct.unpack(">f", data)[0], 1.0, 300.0)
+                return True, b""
+            if reg == 0x43 and len(data) == 4:
+                e2["vel_limit_min"] = _clamp(struct.unpack(">f", data)[0], -300.0, -1.0)
+                return True, b""
+            if reg == 0x50 and len(data) == 4:
+                e2["tau_target"] = _clamp(struct.unpack(">f", data)[0], -2.5, 2.5)
+                return True, b""
+            if reg == 0x52 and len(data) == 4:
+                e2["tau_limit_max"] = _clamp(struct.unpack(">f", data)[0], 0.1, 2.5)
+                return True, b""
+            if reg == 0x53 and len(data) == 4:
+                e2["tau_limit_min"] = _clamp(struct.unpack(">f", data)[0], -2.5, -0.1)
+                return True, b""
+            if reg == 0x55 and len(data) == 4:
+                e2["tau_pidp"] = struct.unpack(">f", data)[0]
+                return True, b""
+            if reg == 0x56 and len(data) == 4:
+                e2["tau_pidi"] = struct.unpack(">f", data)[0]
+                return True, b""
+            if reg == 0x57 and len(data) == 1:
+                e2["tau_smooth_cyc"] = data[0]
+                return True, b""
+            if reg == 0x59 and len(data) == 5:
+                e2["tau_adrc"][data[0]] = struct.unpack(">f", data[1:5])[0]
+                return True, b""
+            return False, b""
+        self.reads_seen += 1
+        if reg == 0x01:
+            return True, e2["uuid"]
+        if reg == 0x02:
+            return True, e2["sw"]
+        if reg == 0x03:
+            return True, e2["hw"]
+        if reg == 0x18:
+            return True, struct.pack(">bb", *e2["temp_limit"])
+        if reg == 0x19:
+            return True, struct.pack(">bb", *e2["volt_limit"])
+        if reg == 0x1A:
+            return True, struct.pack(">f", e2["curr_limit"])
+        if reg == 0x20:
+            return True, bytes([e2["motion_mode"] & 0xFF])
+        if reg == 0x21:
+            return True, bytes([e2["motion_enable"] & 0xFF])
+        if reg == 0x22:
+            return True, bytes([e2["unlock_fun"] & 0xFF])
+        if reg == 0x28:
+            return True, struct.pack(">f", e2["temp_driver"])
+        if reg == 0x29:
+            return True, struct.pack(">f", e2["temp_motor"])
+        if reg == 0x2A:
+            return True, struct.pack(">f", self.tgpio_bus_volt())
+        if reg == 0x2B:
+            return True, struct.pack(">f", self._flxie2_bus_curr())
+        if reg == 0x2F:
+            return True, bytes([e2["error_code"] & 0xFF])
+        if reg == 0x30:
+            return True, struct.pack(">f", e2["pos_target"])
+        if reg == 0x31:
+            return True, struct.pack(">f", e2["pos_current"])
+        if reg == 0x35:
+            return True, struct.pack(">f", e2["pos_pidp"])
+        if reg == 0x36:
+            return True, bytes([e2["pos_smooth_cyc"] & 0xFF])
+        if reg == 0x39 and len(data) == 1:
+            return True, struct.pack(">f", float(e2["pos_adrc"].get(data[0], 0.0)))
+        if reg == 0x42:
+            return True, struct.pack(">f", e2["vel_limit_max"])
+        if reg == 0x43:
+            return True, struct.pack(">f", e2["vel_limit_min"])
+        if reg == 0x50:
+            return True, struct.pack(">f", e2["tau_target"])
+        if reg == 0x51:
+            return True, struct.pack(">f", e2["tau_current"])
+        if reg == 0x52:
+            return True, struct.pack(">f", e2["tau_limit_max"])
+        if reg == 0x53:
+            return True, struct.pack(">f", e2["tau_limit_min"])
+        if reg == 0x55:
+            return True, struct.pack(">f", e2["tau_pidp"])
+        if reg == 0x56:
+            return True, struct.pack(">f", e2["tau_pidi"])
+        if reg == 0x57:
+            return True, bytes([e2["tau_smooth_cyc"] & 0xFF])
+        if reg == 0x59 and len(data) == 1:
+            return True, struct.pack(">f", float(e2["tau_adrc"].get(data[0], 0.0)))
+        if reg == 0x60:
+            force_n = abs(e2["tau_current"]) * 28.0
+            return True, struct.pack(
+                ">4f", float(e2["grasp_state"]), float(e2["pos_current"]),
+                float(e2["tau_current"]), float(force_n),
+            )
+        return False, b""
+
+    def _handle_flxiv(self, reg, write, data):
+        fv = self.flxiv
+        if not (fv["present"] and self.rail_24v_on):
+            return False, b""
+        if write:
+            self.writes_seen += 1
+            if reg == 0x0C and len(data) >= 1:
+                fv["error_code"] = 0
+                return True, b""
+            if reg == 0x0F:
+                return True, b""
+            if reg == 0x18 and len(data) == 2:
+                fv["temp_limit"] = [struct.unpack(">b", data[0:1])[0], struct.unpack(">b", data[1:2])[0]]
+                return True, b""
+            if reg == 0x19 and len(data) == 2:
+                fv["volt_limit"] = [struct.unpack(">b", data[0:1])[0], struct.unpack(">b", data[1:2])[0]]
+                return True, b""
+            if reg == 0x20 and len(data) == 1:
+                if data[0] not in (0, 1, 2):
+                    return False, b""
+                fv["motion_mode"] = data[0]
+                return True, b""
+            if reg == 0x21 and len(data) == 1:
+                fv["motion_enable"] = 1 if data[0] else 0
+                return True, b""
+            return False, b""
+        self.reads_seen += 1
+        if reg == 0x01:
+            return True, fv["uuid"]
+        if reg == 0x02:
+            return True, fv["sw"]
+        if reg == 0x03:
+            return True, fv["hw"]
+        if reg == 0x18:
+            return True, struct.pack(">bb", *fv["temp_limit"])
+        if reg == 0x19:
+            return True, struct.pack(">bb", *fv["volt_limit"])
+        if reg == 0x20:
+            return True, bytes([fv["motion_mode"] & 0xFF])
+        if reg == 0x21:
+            return True, bytes([fv["motion_enable"] & 0xFF])
+        if reg == 0x28:
+            return True, struct.pack(">f", fv["temp_driver"])
+        if reg == 0x29:
+            return True, struct.pack(">f", fv["temp_motor"])
+        if reg == 0x2A:
+            return True, struct.pack(">f", self.tgpio_bus_volt())
+        if reg == 0x2F:
+            return True, bytes([fv["error_code"] & 0xFF])
+        if reg == 0x60:
+            vac_pct = _clamp((-fv["pressure_kpa"] / 72.0) * 100.0, 0.0, 100.0)
+            return True, struct.pack(
+                ">4f", float(fv["suction_state"]), float(fv["pressure_kpa"]),
+                float(vac_pct), float(self._flxiv_bus_curr()),
+            )
+        return False, b""
+
+    def snapshot(self):
+        e2, fv = self.flxie2, self.flxiv
+        return {
+            "tgpio": {
+                "present": self.tgpio_present,
+                "rail_24v": self.rail_24v_on,
+                "fun_ctrl": self.tgpio_fun_ctrl,
+                "digit_in": self.digit_in,
+                "digit_out": self.digit_out,
+                "analog_in": self.tgpio_analog(),
+                "bus_volt": round(self.tgpio_bus_volt(), 3),
+                "bus_curr": round(self.tgpio_bus_curr(), 3),
+                "error_code": self.tgpio_error,
+            },
+            "flxie2": {
+                "present": e2["present"] and self.rail_24v_on,
+                "configured_present": e2["present"],
+                "motion_mode": e2["motion_mode"],
+                "motion_enable": e2["motion_enable"],
+                "unlock_fun": e2["unlock_fun"],
+                "pos_target": round(e2["pos_target"], 3),
+                "pos_current": round(e2["pos_current"], 3),
+                "vel_limit_max": round(e2["vel_limit_max"], 2),
+                "curr_limit": round(e2["curr_limit"], 3),
+                "tau_target": round(e2["tau_target"], 3),
+                "tau_current": round(e2["tau_current"], 3),
+                "tau_limit_max": round(e2["tau_limit_max"], 3),
+                "grasp_state": e2["grasp_state"],
+                "workpiece_mm": e2["workpiece_mm"],
+                "error_code": e2["error_code"],
+            },
+            "flxiv": {
+                "present": fv["present"] and self.rail_24v_on,
+                "configured_present": fv["present"],
+                "motion_mode": fv["motion_mode"],
+                "motion_enable": fv["motion_enable"],
+                "pressure_kpa": round(fv["pressure_kpa"], 2),
+                "suction_state": fv["suction_state"],
+                "seal_present": fv["seal_present"],
+                "error_code": fv["error_code"],
+            },
+            "reads_seen": self.reads_seen,
+            "writes_seen": self.writes_seen,
+        }
+
+
 # ---- the controller ------------------------------------------------------------------------------------------
 
 class Arm:
@@ -470,6 +1063,15 @@ class Arm:
                        "collis_sens": a.collision_sens, "teach_sens": a.teach_sens}
         self.inputs = {2: 0, 3: 0}  # digital inputs on the tool (line 2) and the controller (line 3)
         self.outputs = {2: 0, 3: 0}
+        # J6 Tool-I/O RS-485 line-2 bus (TGPIO id=1, FlxiE2 id=101, FlxiV id=102).
+        self.aux_bus = AuxLine2Bus(
+            inputs_ref=self.inputs,
+            outputs_ref=self.outputs,
+            tgpio_present=not getattr(a, "no_tgpio", False),
+            flxie2_present=not getattr(a, "no_flxie2", False),
+            flxiv_present=not getattr(a, "no_flxiv", False),
+            workpiece_mm=getattr(a, "workpiece_mm", None),
+        )
         # Grippers emulated on the control port ("gripper"): (line, bit) of the output that drives each -> how it
         # moves and the inputs it sets; and whether a part sits between the jaws ("part").
         self.grippers = {}
@@ -630,12 +1232,16 @@ class Arm:
     def tick(self, now, dt):
         with self.lock:
             self._grippers(now)
+            self.aux_bus.tick(dt)
             if self.stage7 is not None:
                 self.stage7.tick(now)
             q_before = list(self.q) if self.current is None else self.joints_at(now - dt)
             if self.hand is not None:
                 self.q = self.joints_at(now)
             if self.current is None:
+                while self.queue and isinstance(self.queue[0], AuxWriteMotion) and self.status in (0, 1, 2) and not self.err:
+                    item = self.queue.pop(0)
+                    self._apply_aux_write(item.line, item.dev_id, item.reg, item.data)
                 if self.queue and self.status in (0, 1, 2) and not self.err:
                     delay = START_DELAY_LINE_S if isinstance(self.queue[0], LineMotion) else START_DELAY_JOINT_S
                     self.begin(now, max(now, self.received + delay))
@@ -760,7 +1366,64 @@ class Arm:
             if line == 92 and 1 <= dev_id <= AXIS and reg == 0x20:
                 active = (self.mode == 2 and self.stage7.payload_verified) or self.stage7.impedance_active
                 return bytes([0, 3 if active else 1])
+        if cmd in (0x60, 0x61, 0x62, 0x63, 0x6A, 0x6B):
+            return self._utrc_read(cmd, data)
         return reads[cmd]() if cmd in reads else None
+
+    def _utrc_read(self, cmd, data):
+        if len(data) < 3:
+            return None
+        line, dev_id, reg = data[0], data[1], data[2]
+        if line == 2:
+            if cmd == 0x60 and len(data) == 3:
+                ok, pay = self.aux_bus.handle_inner(dev_id, reg, False)
+                return bytes([0, pay[0]]) if (ok and len(pay) >= 1) else bytes([0xFF, 0])
+            if cmd == 0x61 and len(data) == 3:
+                ok, pay = self.aux_bus.handle_inner(dev_id, reg, False)
+                return (struct.pack(">i", 0) + pay[:4]) if (ok and len(pay) >= 4) else struct.pack(">ii", -1, 0)
+            if cmd == 0x62 and len(data) == 3:
+                ok, pay = self.aux_bus.handle_inner(dev_id, reg, False)
+                return (struct.pack(">f", 0.0) + pay[:4]) if (ok and len(pay) >= 4) else struct.pack(">ff", -1.0, 0.0)
+            if cmd == 0x63 and len(data) == 4:
+                n = data[3]
+                if not 1 <= n <= 64:
+                    return None
+                ok, pay = self.aux_bus.handle_inner(dev_id, reg, False)
+                return (bytes([0]) + pay[:n]) if (ok and len(pay) >= n) else (bytes([0xFF]) + bytes(n))
+            if cmd == 0x6A and len(data) == 4:
+                ok, pay = self.aux_bus.handle_inner(dev_id, reg, False, bytes([data[3]]))
+                return (struct.pack(">f", 0.0) + pay[:4]) if (ok and len(pay) >= 4) else struct.pack(">ff", -1.0, 0.0)
+            if cmd == 0x6B and len(data) == 4:
+                n = data[3]
+                if not 1 <= n <= 16:
+                    return None
+                ok, pay = self.aux_bus.handle_inner(dev_id, reg, False)
+                return (struct.pack(">f", 0.0) + pay[:4 * n]) if (ok and len(pay) >= 4 * n) else (
+                    struct.pack(f">{n + 1}f", -1.0, *([0.0] * n))
+                )
+        if line == 3 and dev_id == 1:
+            if cmd == 0x61 and len(data) == 3 and reg in (0x12, 0x13):
+                val = self.inputs[3] if reg == 0x12 else self.outputs[3]
+                return struct.pack(">iI", 0, val)
+            if cmd == 0x63 and len(data) == 4 and reg in (0x01, 0x02, 0x03):
+                n = data[3]
+                txt = {0x01: b"UCGPIO-SIM01", 0x02: b"CGPIO-1.8B01", 0x03: b"HW-CBOX-V100"}[reg]
+                return bytes([0]) + txt[:n].ljust(n, b" ")
+        return None
+
+    def _apply_aux_write(self, line, dev_id, reg, inner_data):
+        if line == 2:
+            ok, _ = self.aux_bus.handle_inner(dev_id, reg, True, inner_data)
+            if ok and dev_id == TGPIO_ID and reg == 0x13:
+                log(f"tool outputs -> {self.outputs[2]:016b}")
+            return ok
+        if line == 3 and dev_id == 1 and reg == 0x13 and len(inner_data) == 4:
+            value = struct.unpack(">I", inner_data)[0]
+            mask, bits = (value >> 16) & 0xFFFF, value & 0xFFFF
+            self.outputs[3] = ((self.outputs[3] & ~mask) | (bits & mask)) if mask else bits
+            log(f"controller outputs -> {self.outputs[3]:016b}")
+            return True
+        return False
 
     def target_with(self, q):
         saved, self.q = self.q, q
@@ -773,6 +1436,10 @@ class Arm:
         line = data[0] if data else 0
         if line not in bank:
             return None
+        if line == 2:
+            if not self.aux_bus.tgpio_present:
+                return bytes([0xFF]) + bytes(9)
+            return bytes([0]) + self.aux_bus.gpio_snapshot_wire(is_input=(bank is self.inputs))
         return bytes([0]) + struct.pack(">I", 0) + struct.pack(">I", bank[line]) + bytes([0])
 
     def write(self, cmd, data, now):
@@ -923,15 +1590,47 @@ class Arm:
                 self.queue.clear()
                 log("teach sensitivity set: stopped")
             return b""
-        if cmd == 0x61:
-            line, _, reg = data[0], data[1], data[2]
-            value = struct.unpack(">I", data[3:7])[0]
-            if line in self.outputs and reg == 0x13:
-                mask, bits = value >> 16, value & 0xFFFF
-                self.outputs[line] = (self.outputs[line] & ~mask) | (bits & mask)
-                log(f"{'tool' if line == 2 else 'controller'} outputs -> {self.outputs[line]:016b}")
-                return b"\x00"
-            return None
+        if cmd in (0x60, 0x61, 0x62, 0x63, 0x6A, 0x6B):
+            if len(data) < 4:
+                return None
+            line, dev_id, reg = data[0], data[1], data[2]
+            if line == 92:
+                return None  # permanently refuse line-92 writes (parity with C++ Stage 7)
+            if line not in (2, 3) or not 1 <= dev_id <= 125:
+                return None
+            if cmd == 0x60 and len(data) == 4:
+                inner = data[3:4]
+            elif cmd in (0x61, 0x62) and len(data) == 7:
+                inner = data[3:7]
+            elif cmd == 0x63 and len(data) >= 5 and len(data) == 4 + data[3]:
+                inner = data[4:4 + data[3]]
+            elif cmd == 0x6A and len(data) == 8:
+                inner = data[3:8]
+            elif cmd == 0x6B and len(data) >= 8 and len(data) == 4 + 4 * data[3]:
+                inner = data[4:4 + 4 * data[3]]
+            else:
+                return None
+            ok = self._apply_aux_write(line, dev_id, reg, inner)
+            return bytes([0 if ok else 0xFF])
+        if cmd in (0x64, 0x65, 0x66, 0x67):
+            if len(data) < 4:
+                return None
+            line, dev_id, reg = data[0], data[1], data[2]
+            if line == 92 or line not in (2, 3) or not 1 <= dev_id <= 125:
+                return None
+            if cmd == 0x64 and len(data) == 4:
+                inner = data[3:4]
+            elif cmd in (0x65, 0x66) and len(data) == 7:
+                inner = data[3:7]
+            elif cmd == 0x67 and len(data) >= 5 and len(data) == 4 + data[3]:
+                inner = data[4:4 + data[3]]
+            else:
+                return None
+            if self.current is None and not self.queue:
+                self._apply_aux_write(line, dev_id, reg, inner)
+            else:
+                self.queue.append(AuxWriteMotion(line, dev_id, reg, inner))
+            return b""
         return None
 
     # -- the control port (the simulator's own; the real controller has nothing like it) --------------------------
@@ -956,7 +1655,8 @@ class Arm:
                         "grippers": {f"{'tool' if line == 2 else 'controller'}.{bit}": {
                             "closing": g["closing"], "there": not g["jammed"] and now - g["since"] >= g["seconds"],
                             "jammed": g["jammed"]} for (line, bit), g in self.grippers.items()},
-                        "part": self.part}
+                        "part": self.part,
+                        "aux_line2": self.aux_bus.snapshot()}
             if what == "gripper":
                 line, bit = io_line(request["output"])
                 if request.get("remove"):
@@ -975,8 +1675,49 @@ class Arm:
             if what == "part":
                 self.part = bool(request.get("present"))
                 self._grippers(now)
+                if self.part:
+                    self.aux_bus.flxie2["workpiece_mm"] = float(request.get("width_mm", 28.0))
+                    self.aux_bus.flxiv["seal_present"] = True
+                else:
+                    self.aux_bus.flxie2["workpiece_mm"] = None
+                    self.aux_bus.flxiv["seal_present"] = False
                 log(f"a part {'is' if self.part else 'is not'} between the jaws")
                 return {"ok": True}
+            if what == "flxie2":
+                e2 = self.aux_bus.flxie2
+                if "present" in request:
+                    e2["present"] = bool(request["present"])
+                if "workpiece_mm" in request:
+                    wp = request["workpiece_mm"]
+                    e2["workpiece_mm"] = None if wp is None else float(wp)
+                if "error" in request:
+                    e2["error_code"] = int(request["error"]) & 0xFF
+                if "pos_current" in request:
+                    e2["pos_current"] = _clamp(request["pos_current"], 0.0, 100.0)
+                return {"ok": True, "flxie2": self.aux_bus.snapshot()["flxie2"]}
+            if what == "flxiv":
+                fv = self.aux_bus.flxiv
+                if "present" in request:
+                    fv["present"] = bool(request["present"])
+                if "seal_present" in request:
+                    fv["seal_present"] = bool(request["seal_present"])
+                if "error" in request:
+                    fv["error_code"] = int(request["error"]) & 0xFF
+                return {"ok": True, "flxiv": self.aux_bus.snapshot()["flxiv"]}
+            if what == "tgpio":
+                if "present" in request:
+                    self.aux_bus.tgpio_present = bool(request["present"])
+                if "rail_24v" in request:
+                    if request["rail_24v"]:
+                        self.aux_bus.tgpio_fun_ctrl |= 0x0001
+                    else:
+                        self.aux_bus.tgpio_fun_ctrl &= ~0x0001
+                if "analog_in" in request:
+                    a_in = request["analog_in"]
+                    self.aux_bus.tgpio_analog_override = None if a_in is None else [float(v) for v in a_in]
+                if "error" in request:
+                    self.aux_bus.tgpio_error = int(request["error"]) & 0xFF
+                return {"ok": True, "tgpio": self.aux_bus.snapshot()["tgpio"]}
             if what == "hand":
                 goal = [math.radians(v) for v in request["joints"]]
                 if self.mode != 2 or self.status not in (1, 2) or self.enable != FULL_MASK or self.err:
@@ -1260,6 +2001,11 @@ def make_parser():
                         "and native JSON-RPC HTTP endpoint")
     p.add_argument("--stage7-port", type=int, default=30098,
                    help="Stage 7 native JSON-RPC HTTP port when --stage7 is set (default 30098)")
+    p.add_argument("--no-tgpio", action="store_true", help="simulate absent J6 TGPIO board on line 2")
+    p.add_argument("--no-flxie2", action="store_true", help="simulate absent FlxiE2 parallel gripper on line 2")
+    p.add_argument("--no-flxiv", action="store_true", help="simulate absent FlxiV vacuum gripper on line 2")
+    p.add_argument("--workpiece-mm", type=float, default=None,
+                   help="simulated workpiece width (mm) between FlxiE2 jaws at startup")
     p.add_argument("--multi-client", action="store_true",
                    help="serve several command connections at once (the real controller serves one)")
     p.add_argument("--no-report", action="store_true", help="do not serve port 30001")
