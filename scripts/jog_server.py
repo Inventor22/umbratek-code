@@ -698,14 +698,14 @@ class Panel:
             out["toolProfiles"] = stage7mod.STAGE7_TOOL_PROFILES
         return out
 
-    def _stage7_arm_flags(self):
+    def _stage7_arm_flags(self, *, from_runner=False):
         frame = self.frame
         if frame is None:
             return {"arm_enabled": False, "arm_err": 0, "arm_moving": False, "arm_freedrive": False}
         return {
             "arm_enabled": (frame["enable"] & self.mask == self.mask) and frame["status"] != 4,
             "arm_err": frame["err"] or (1 if self.stop_alarm else 0),
-            "arm_moving": (frame["status"] in (1, 3) or self._busy(frame) or self.runner.busy),
+            "arm_moving": (frame["status"] in (1, 3) or self._busy(frame) or (not from_runner and self.runner.busy)),
             "arm_freedrive": in_freedrive(frame),
         }
 
@@ -772,9 +772,9 @@ class Panel:
         msg = self._say(reply.get("message") or "Sealed payload profile verified and loaded.")
         return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
 
-    def stage7_impedance_enter(self, body):
+    def stage7_impedance_enter(self, body, *, from_runner=False):
         args = stage7mod.validate_impedance_enter_args(body)
-        if self.runner.busy:
+        if not from_runner and self.runner.busy:
             raise stage7mod.Stage7RefusalError("A program is running. Stop it before entering Cartesian impedance.")
         if self.grip_lock.locked():
             raise stage7mod.Stage7RefusalError("A gripper is active. Wait before entering Cartesian impedance.")
@@ -790,7 +790,9 @@ class Panel:
         if frame["status"] in (1, 3) or self._busy(frame):
             raise stage7mod.Stage7RefusalError("The arm is moving. Wait for it to stop before entering impedance.")
         if self.stage7_sim is not None:
-            reply = self.stage7_sim.handle_rpc("_stage7_impedance_enter", args, **self._stage7_arm_flags())
+            reply = self.stage7_sim.handle_rpc(
+                "_stage7_impedance_enter", args, **self._stage7_arm_flags(from_runner=from_runner),
+            )
             msg = self._say(reply.get("message", "Cartesian impedance active."))
             return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
         self._poll_stage7(force=True)
@@ -814,12 +816,14 @@ class Panel:
         msg = self._say(reply.get("message") or f"Cartesian impedance entered ({self._stage7_preset}).")
         return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
 
-    def stage7_impedance_set_target(self, body):
+    def stage7_impedance_set_target(self, body, *, from_runner=False):
         f_lim = self.stage7_sim.f_lin_max_n if self.stage7_sim is not None else self._stage7_params["f_lin_max_n"]
         m_lim = self.stage7_sim.m_rot_max_nm if self.stage7_sim is not None else self._stage7_params["m_rot_max_nm"]
         args = stage7mod.validate_impedance_target_args(body, f_lin_max_n=f_lim, m_rot_max_nm=m_lim)
         if self.stage7_sim is not None:
-            reply = self.stage7_sim.handle_rpc("_stage7_impedance_set_target", args, **self._stage7_arm_flags())
+            reply = self.stage7_sim.handle_rpc(
+                "_stage7_impedance_set_target", args, **self._stage7_arm_flags(from_runner=from_runner),
+            )
             msg = self._say(reply.get("message", "Impedance target updated."))
             return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
         if not self._stage7_impedance_active():
@@ -833,10 +837,12 @@ class Panel:
         msg = self._say(reply.get("message") or "Impedance target updated.")
         return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
 
-    def stage7_impedance_exit(self, body):
+    def stage7_impedance_exit(self, body, *, from_runner=False):
         args = stage7mod.validate_impedance_exit_args(body)
         if self.stage7_sim is not None:
-            reply = self.stage7_sim.handle_rpc("_stage7_impedance_exit", args, **self._stage7_arm_flags())
+            reply = self.stage7_sim.handle_rpc(
+                "_stage7_impedance_exit", args, **self._stage7_arm_flags(from_runner=from_runner),
+            )
             msg = self._say(reply.get("message", "Cartesian impedance exited to Position Hold."))
             return dict(reply, ok=True, message=msg, stage7=self.stage7_status())
         if not self._stage7_admitted():
@@ -1365,6 +1371,56 @@ class Panel:
             start, dry,
         )
 
+    def plan_compliant(self, step, start, dry=False):
+        """Enforce Stage 7 fail-closed pre-entry gates (admitted, verified sealed payload, and whole swept-volume
+        collision/limit/interlock check) before entering 0x20=3, for both Dry Run and Live Run."""
+        s7 = self.stage7_status(include_catalog=False, force_poll=True)
+        comm = s7["commission"]
+        if not comm.get("stage7_impedance_admitted"):
+            raise stage7mod.Stage7RefusalError(
+                "Stage 7 Cartesian impedance is not admitted on this controller "
+                "(pre-Stage-7 firmware or --native-rpc not connected)."
+            )
+        if not comm.get("stage7_payload_profile_verified"):
+            raise stage7mod.Stage7RefusalError(
+                "Cartesian impedance is locked: payload profile is unverified (raw 0x45 write). "
+                "Run Auto Payload ID or load a sealed SHA-256 profile before running a compliant step."
+            )
+        start = [float(v) for v in start]
+        for j, v in enumerate(start):
+            lo, hi = plannermod.DRAG_LIMITS_DEG[j]
+            if not lo <= v <= hi:
+                raise plannermod.PlanError(
+                    f"Not moving: J{j + 1} is at {v:.1f}\u00b0, outside {lo:g}\u00b0 to {hi:g}\u00b0."
+                )
+        tool = self.cell.tool_matrix()
+        t_start = self.tool_point(start)
+        if step.get("target"):
+            tgt = self.cell.target(step["target"])
+            t_ref = self.tool_point(tgt["joints"]) if "joints" in tgt else self.cell.target_matrix(step["target"])
+        else:
+            t_ref = t_start
+        dx, dy, dz, drx, dry_r, drz = step.get("delta_task_mm_rad") or [0.0] * 6
+        t_delta = kin.pose_to_matrix({
+            "xyz": [dx, dy, dz],
+            "rpy": [math.degrees(drx), math.degrees(dry_r), math.degrees(drz)],
+        })
+        t_goal = kin.mul(t_ref, t_delta)
+        dist_mm, turn_deg = kin.pose_distance(t_start, t_goal)
+        label = f"compliant {step['preset']}"
+        if dist_mm > 0.01 or turn_deg > 0.01:
+            check_speed = min(50.0, max(5.0, dist_mm / max(0.5, float(step["max_duration_s"]))))
+            plan = self.plan_guarded(
+                lambda p: p.line(start, t_goal, tool, check_speed, 30.0, label=label),
+                start, dry=dry,
+            )
+        else:
+            plan = self.plan_guarded(
+                lambda p: p.joint(start, start, 10.0, label),
+                start, dry=dry,
+            )
+        return plan, t_start, t_goal, dist_mm, turn_deg, s7
+
     def path_record_start(self, body):
         """Begin continuous freedrive path capture at the controller's telemetry rate."""
         if self.runner.busy:
@@ -1865,6 +1921,8 @@ class Panel:
             return f"the controller reports error {arm.error_text(frame['err'])}"
         if frame["mode"] == 2:
             return "the arm is in freedrive"
+        if self._stage7_impedance_active():
+            return "the arm is in Cartesian impedance"
         if frame["enable"] & self.mask != self.mask:
             return "the motors are off"
         if frame["status"] not in (0, 2):
