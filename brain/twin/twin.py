@@ -96,6 +96,11 @@ class Twin:
         self.qadr = np.array([m.jnt_qposadr[j] for j in joints])
         self.vadr = np.array([m.jnt_dofadr[j] for j in joints])
         self.flange_body = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, twin_model.FLANGE)
+        self.slide_qadr = None
+        if self.scene.flange_slide is not None:
+            sj = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, self.scene.flange_slide.name)
+            if sj >= 0:
+                self.slide_qadr = int(m.jnt_qposadr[sj])
         self.geoms = [self.built.labels.get(mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g)) for g in range(m.ngeom)]
         self.seen = [self.built.seen.get(mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g)) for g in range(m.ngeom)]
         self.free, self.mocap = {}, {}
@@ -199,6 +204,27 @@ class Twin:
         mujoco.mj_forward(self.model, d)
         return d.qfrc_bias[self.vadr].copy(), d.qfrc_gravcomp[self.vadr].copy()
 
+    def _payload_params(self):
+        pay = self.scene.payload
+        if pay is None or float(pay.mass_kg) <= 0.0:
+            return 0.0, (0.0, 0.0, 0.0)
+        return float(pay.mass_kg), tuple(float(v) for v in pay.com_m)
+
+    def _gravity_residual(self, q_arr, net_static):
+        """Difference (tau_grav_calibrated - net_mj_static) to inject via qfrc_applied so MuJoCo matches exact
+        per-axis alpha * (g_arm + g_payload) + tau_bias_nm."""
+        if not self.physics.use_explicit_inertials:
+            return np.zeros(twin_physics.AXES, dtype=float)
+        pmass, pcom = self._payload_params()
+        if pmass > 0.0:
+            g_cal = np.asarray(
+                twin_physics.gravity_torque(q_arr, self.physics, payload_kg=pmass, payload_com_m=pcom),
+                dtype=float,
+            )
+            return g_cal - net_static
+        ratio = np.asarray(self.physics.alpha, dtype=float) / float(self.physics.mass_scale)
+        return (ratio - 1.0) * net_static + np.asarray(self.physics.tau_bias_nm, dtype=float)
+
     def gravity_torque(self, q=None):
         """Net static gravity torque (Nm) for joints `q` (default: current), scaled by the profile's per-axis alpha.
         Returns zeros for gravcomp=1.0 profiles ('default')."""
@@ -207,8 +233,7 @@ class Twin:
         net = g_bias - g_comp
         if not self.physics.use_explicit_inertials:
             return net
-        ratio = np.asarray(self.physics.alpha, dtype=float) / float(self.physics.mass_scale)
-        return ratio * net + np.asarray(self.physics.tau_bias_nm, dtype=float)
+        return net + self._gravity_residual(q_arr, net)
 
     def cogging_torque(self, q=None, include_cogging=None, scale=None):
         """10x-per-motor-rev (N=1000/rev, 0.3600 deg period) PMSM cogging torque (Nm) on J3..J6."""
@@ -219,9 +244,10 @@ class Twin:
         )
 
     def friction_torque(self, dq=None, smooth=True):
-        """Joint friction torque (Nm): Stribeck/Coulomb + viscous damping for this profile."""
+        """Joint friction torque (Nm): Stribeck/Coulomb + viscous damping for this profile (scaled by friction_scale)."""
         dq_arr = self.data.qvel[self.vadr] if dq is None else np.asarray(dq, dtype=float)
-        return np.asarray(twin_physics.friction_torque(dq_arr, self.physics, smooth=smooth), dtype=float)
+        base = np.asarray(twin_physics.friction_torque(dq_arr, self.physics, smooth=smooth), dtype=float)
+        return base * float(self.scene.friction_scale)
 
     def inverse_torque(self, q=None, dq=None, ddq=None, include_cogging=None, smooth_friction=True):
         """Required motor torque (Nm) at `(q, dq, ddq)` computed from MuJoCo's rigid-body dynamics (M(q)*ddq +
@@ -246,8 +272,7 @@ class Twin:
         tau = qfrc_inert[self.vadr] + d.qfrc_bias[self.vadr] - d.qfrc_gravcomp[self.vadr]
         if self.physics.use_explicit_inertials:
             net_static = g_bias_static - g_comp_static
-            ratio = np.asarray(self.physics.alpha, dtype=float) / float(self.physics.mass_scale)
-            tau = tau + (ratio - 1.0) * net_static + np.asarray(self.physics.tau_bias_nm, dtype=float)
+            tau = tau + self._gravity_residual(q_arr, net_static)
         tau = tau + self.friction_torque(dq_arr, smooth=smooth_friction)
         tau = tau + self.cogging_torque(q_arr, include_cogging=include_cogging)
         return tau
@@ -260,13 +285,66 @@ class Twin:
         if self.physics.use_explicit_inertials:
             g_bias_static, g_comp_static = self._static_mujoco_gravity(q_arr)
             net_static = g_bias_static - g_comp_static
-            ratio = np.asarray(self.physics.alpha, dtype=float) / float(self.physics.mass_scale)
-            applied -= (ratio - 1.0) * net_static + np.asarray(self.physics.tau_bias_nm, dtype=float)
+            applied -= self._gravity_residual(q_arr, net_static)
         applied -= self.cogging_torque(q_arr, include_cogging=include_cogging)
         if tau_ext is not None:
             applied += np.asarray(tau_ext, dtype=float)
         self.data.qfrc_applied[self.vadr] = applied
         return applied
+
+    def slide_compression_mm(self):
+        """Current flange slide compression in mm (0.0 if no flange_slide is configured)."""
+        if self.slide_qadr is None:
+            return 0.0
+        return float(self.data.qpos[self.slide_qadr]) * 1000.0
+
+    def contact_wrench(self):
+        """Net base-frame contact wrench acting ON the arm/tool from MuJoCo mj_contactForce.
+
+        Returns {"force_n": [fx, fy, fz], "torque_nm": [mx, my, mz], "force_mag_n": float,
+        "max_normal_n": float, "count": int, "pairs": [...]}.
+        """
+        import mujoco
+        tcp_pos = self.tcp()[:3, 3]
+        f_total = np.zeros(3, dtype=float)
+        m_total = np.zeros(3, dtype=float)
+        max_normal = 0.0
+        count = 0
+        pairs = []
+        cf = np.zeros(6, dtype=float)
+        for i in range(self.data.ncon):
+            c = self.data.contact[i]
+            g1 = self.geoms[c.geom1] or ("?", "?")
+            g2 = self.geoms[c.geom2] or ("?", "?")
+            g1_arm = g1[0] in ("arm", "tool")
+            g2_arm = g2[0] in ("arm", "tool")
+            if g1_arm == g2_arm:
+                continue
+            mujoco.mj_contactForce(self.model, self.data, i, cf)
+            # In MuJoCo, cf[:3] is [normal, t1, t2] in contact frame (rows of frame) acting FROM geom1 ON geom2.
+            R_c = c.frame.reshape(3, 3)
+            f_1on2 = R_c.T @ cf[:3]
+            f_on_arm = f_1on2 if g2_arm else -f_1on2
+            f_total += f_on_arm
+            m_total += np.cross(c.pos - tcp_pos, f_on_arm)
+            fn = float(abs(cf[0]))
+            if fn > max_normal:
+                max_normal = fn
+            count += 1
+            a, b = (g1, g2) if g1_arm else (g2, g1)
+            pairs.append({
+                "a": a[1], "b": b[1], "normal_n": round(fn, 4),
+                "force_n": [round(float(v), 4) for v in f_on_arm],
+                "at_mm": [round(float(v) * 1000.0, 2) for v in c.pos],
+            })
+        return {
+            "force_n": [float(v) for v in f_total],
+            "torque_nm": [float(v) for v in m_total],
+            "force_mag_n": float(np.linalg.norm(f_total)),
+            "max_normal_n": float(max_normal),
+            "count": count,
+            "pairs": pairs,
+        }
 
     def step_torque(self, tau_cmd, dt=None, tau_ext=None, include_cogging=None):
         """Advance MuJoCo forward dynamics in torque-control / freedrive mode over `dt` seconds (default: one model

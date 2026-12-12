@@ -100,6 +100,89 @@ def fmt(values):
 # ---- what's placed in a scene -------------------------------------------------------------------------------------
 
 @dataclasses.dataclass
+class PayloadSpec:
+    """Flange-mounted rigid payload attached to link_6 in the flange frame (kg, metres)."""
+    mass_kg: float = 0.0
+    com_m: list = dataclasses.field(default_factory=lambda: [0.0, 0.0, 0.0])
+    diaginertia: list | None = None
+
+    def check(self):
+        if isinstance(self.mass_kg, bool) or not isinstance(self.mass_kg, (int, float)) or not math.isfinite(self.mass_kg):
+            raise SceneError(f"Payload mass_kg must be a finite number, got {self.mass_kg!r}.")
+        if not (0.0 <= float(self.mass_kg) <= 5.0):
+            raise SceneError(f"Payload mass_kg must be in [0, 5] kg, got {self.mass_kg!r}.")
+        if not isinstance(self.com_m, (list, tuple)) or len(self.com_m) != 3 or not all(
+                not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x) for x in self.com_m):
+            raise SceneError(f"Payload com_m must be three finite numbers in metres, got {self.com_m!r}.")
+        if math.sqrt(sum(float(x) * float(x) for x in self.com_m)) > 0.5:
+            raise SceneError(f"Payload com_m radius exceeds 0.5 m: {self.com_m!r}.")
+        if self.diaginertia is not None:
+            if not isinstance(self.diaginertia, (list, tuple)) or len(self.diaginertia) != 3 or not all(
+                    not isinstance(x, bool) and isinstance(x, (int, float)) and x > 0 and math.isfinite(x)
+                    for x in self.diaginertia):
+                raise SceneError(f"Payload diaginertia must be three positive numbers, got {self.diaginertia!r}.")
+        return self
+
+    def inertia_diag(self):
+        if self.diaginertia is not None:
+            return [float(v) for v in self.diaginertia]
+        # Default compact solid-sphere approximation (radius 45 mm) scaled by mass.
+        m = max(float(self.mass_kg), 1e-6)
+        iv = max(1e-5, 0.4 * m * (0.045 ** 2))
+        return [iv, iv, iv]
+
+
+@dataclasses.dataclass
+class FlangeGeom:
+    """A physical tool geom mounted on link_6 (or on a flange slide body). Sizes in mm; pose in flange frame."""
+    name: str
+    shape: str
+    size: list
+    pose: dict = dataclasses.field(default_factory=lambda: {"xyz": [0.0, 0.0, 0.0], "rpy": [0.0, 0.0, 0.0]})
+    rgba: list = dataclasses.field(default_factory=lambda: [0.55, 0.57, 0.60, 1.0])
+    contact: bool = True
+    friction: list | None = None
+    solref: list | None = None
+    solimp: list | None = None
+
+    def check(self):
+        check_name(self.name, "flange geom")
+        if self.shape not in ("box", "sphere", "cylinder", "capsule"):
+            raise SceneError(f"FlangeGeom {self.name!r}: shape must be box, sphere, cylinder or capsule.")
+        need = {"box": 3, "sphere": 1, "cylinder": 2, "capsule": 2}[self.shape]
+        if len(self.size) != need or not all(isinstance(v, (int, float)) and v > 0 for v in self.size):
+            raise SceneError(f"FlangeGeom {self.name!r}: a {self.shape} needs {need} positive size(s) in mm.")
+        check_pose(self.pose, f"flange geom {self.name!r}")
+        return self
+
+
+@dataclasses.dataclass
+class FlangeSlideSpec:
+    """A 1-DOF linear spring-loaded compliance element mounted on link_6 (e.g., leaf-spring pen holder)."""
+    name: str = "pen_slide"
+    axis: list = dataclasses.field(default_factory=lambda: [0.0, 0.0, -1.0])
+    range_mm: list = dataclasses.field(default_factory=lambda: [0.0, 15.0])
+    stiffness_n_m: float = 230.0
+    damping_n_s_m: float = 12.0
+    preload_n: float = 1.0
+    mass_kg: float = 0.008
+    com_m: list = dataclasses.field(default_factory=lambda: [0.0, 0.0, 0.14])
+    geoms: list = dataclasses.field(default_factory=list)
+
+    def check(self):
+        check_name(self.name, "flange slide")
+        if len(self.axis) != 3 or math.sqrt(sum(float(v) * float(v) for v in self.axis)) < 1e-6:
+            raise SceneError(f"FlangeSlideSpec {self.name!r}: axis must be a non-zero 3-vector.")
+        if len(self.range_mm) != 2 or not (float(self.range_mm[0]) < float(self.range_mm[1])):
+            raise SceneError(f"FlangeSlideSpec {self.name!r}: range_mm must be [lo, hi] with lo < hi.")
+        if self.stiffness_n_m < 0.0 or self.damping_n_s_m < 0.0 or self.mass_kg <= 0.0:
+            raise SceneError(f"FlangeSlideSpec {self.name!r}: invalid stiffness, damping or mass.")
+        for g in self.geoms:
+            g.check()
+        return self
+
+
+@dataclasses.dataclass
 class Obstacle:
     """Something placed in the cell. Sizes in mm: box [x, y, z] (full lengths), sphere [radius], cylinder and capsule
     [radius, length] (along their z axis), mesh [scale] (mesh units to mm; 1 for a mesh in mm). The pose is the
@@ -114,6 +197,9 @@ class Obstacle:
     mass: float = 0.5
     rgba: list = dataclasses.field(default_factory=lambda: [0.62, 0.55, 0.45, 1.0])
     mesh: str | None = None
+    friction: list | None = None
+    solref: list | None = None
+    solimp: list | None = None
 
     def check(self):
         check_name(self.name, "obstacle")
@@ -128,6 +214,21 @@ class Obstacle:
             raise SceneError(f"Obstacle {self.name!r}: a free obstacle needs a mass (kg).")
         check_pose(self.pose, f"obstacle {self.name!r}")
         return self
+
+    def to_dict(self):
+        d = {
+            "name": self.name, "shape": self.shape, "size": list(self.size),
+            "pose": {"xyz": list(self.pose["xyz"]), "rpy": list(self.pose["rpy"])},
+            "frame": self.frame, "fixed": self.fixed, "mass": self.mass,
+            "rgba": list(self.rgba), "mesh": self.mesh,
+        }
+        if self.friction is not None:
+            d["friction"] = list(self.friction)
+        if self.solref is not None:
+            d["solref"] = list(self.solref)
+        if self.solimp is not None:
+            d["solimp"] = list(self.solimp)
+        return d
 
 
 @dataclasses.dataclass
@@ -186,12 +287,18 @@ class CameraSpec:
 
 @dataclasses.dataclass
 class Scene:
-    """What the twin builds: the cell folder (or None), obstacles, cameras, and physics profile."""
+    """What the twin builds: the cell folder (or None), obstacles, cameras, physics profile, and optional flange tool."""
     cell: str | None = None
     obstacles: list = dataclasses.field(default_factory=list)
     cameras: list = dataclasses.field(default_factory=list)
     physics: str | twin_physics.PhysicsProfile = "default"
     cogging: bool | None = None
+    payload: PayloadSpec | None = None
+    flange_geoms: list = dataclasses.field(default_factory=list)
+    flange_slide: FlangeSlideSpec | None = None
+    tcp_mm: list | None = None
+    timestep: float | None = None
+    friction_scale: float = 1.0
 
     @classmethod
     def load(cls, path):
@@ -206,26 +313,56 @@ class Scene:
         def local(p):
             return p if p is None or os.path.isabs(p) else os.path.normpath(os.path.join(folder, p))
 
-        unknown = set(data) - {"cell", "obstacles", "cameras", "about", "physics", "cogging"}
+        allowed = {
+            "cell", "obstacles", "cameras", "about", "physics", "cogging",
+            "payload", "flange_geoms", "flange_slide", "tcp_mm", "timestep", "friction_scale",
+        }
+        unknown = set(data) - allowed
         if unknown:
             raise SceneError(f"Unknown scene keys: {', '.join(sorted(unknown))}.")
         obstacles = [Obstacle(**dict(o, mesh=local(o.get("mesh")))) for o in data.get("obstacles", [])]
         cameras = [CameraSpec(**c) for c in data.get("cameras", [])]
         physics = data.get("physics", "default")
         cogging = data.get("cogging")
+        payload = PayloadSpec(**data["payload"]) if data.get("payload") is not None else None
+        flange_geoms = [FlangeGeom(**g) for g in data.get("flange_geoms", [])]
+        flange_slide = None
+        if data.get("flange_slide") is not None:
+            fs = dict(data["flange_slide"])
+            fs["geoms"] = [FlangeGeom(**g) for g in fs.get("geoms", [])]
+            flange_slide = FlangeSlideSpec(**fs)
+        tcp_mm = list(data["tcp_mm"]) if data.get("tcp_mm") is not None else None
+        timestep = float(data["timestep"]) if data.get("timestep") is not None else None
+        friction_scale = float(data.get("friction_scale", 1.0))
         try:
             twin_physics.get_profile(physics, cogging=cogging)
         except ValueError as e:
             raise SceneError(str(e)) from None
-        return cls(local(data.get("cell")), obstacles, cameras, physics=physics, cogging=cogging)
+        return cls(
+            local(data.get("cell")), obstacles, cameras, physics=physics, cogging=cogging,
+            payload=payload, flange_geoms=flange_geoms, flange_slide=flange_slide,
+            tcp_mm=tcp_mm, timestep=timestep, friction_scale=friction_scale,
+        )
 
     def to_dict(self):
-        out = {"cell": self.cell, "obstacles": [dataclasses.asdict(o) for o in self.obstacles],
+        out = {"cell": self.cell, "obstacles": [o.to_dict() for o in self.obstacles],
                "cameras": [dataclasses.asdict(c) for c in self.cameras]}
         if self.physics != "default":
             out["physics"] = self.physics.name if isinstance(self.physics, twin_physics.PhysicsProfile) else self.physics
         if self.cogging is not None:
             out["cogging"] = bool(self.cogging)
+        if self.payload is not None:
+            out["payload"] = dataclasses.asdict(self.payload)
+        if self.flange_geoms:
+            out["flange_geoms"] = [dataclasses.asdict(g) for g in self.flange_geoms]
+        if self.flange_slide is not None:
+            out["flange_slide"] = dataclasses.asdict(self.flange_slide)
+        if self.tcp_mm is not None:
+            out["tcp_mm"] = list(self.tcp_mm)
+        if self.timestep is not None:
+            out["timestep"] = float(self.timestep)
+        if self.friction_scale != 1.0:
+            out["friction_scale"] = float(self.friction_scale)
         return out
 
 
@@ -321,6 +458,16 @@ def build(scene=None):
         o.check()
     for c in scene.cameras:
         c.check()
+    if scene.payload is not None:
+        scene.payload.check()
+    for fg in scene.flange_geoms:
+        fg.check()
+    if scene.flange_slide is not None:
+        scene.flange_slide.check()
+    if scene.timestep is not None and not (1e-5 <= float(scene.timestep) <= 0.05):
+        raise SceneError(f"Scene timestep must be in [1e-5, 0.05] s, got {scene.timestep!r}.")
+    if not (0.0 <= float(scene.friction_scale) <= 3.0):
+        raise SceneError(f"Scene friction_scale must be in [0, 3], got {scene.friction_scale!r}.")
     names = [o.name for o in scene.obstacles] + [c.name for c in scene.cameras]
     if len(set(names)) != len(names):
         raise SceneError("Obstacle and camera names must all differ.")
@@ -342,7 +489,8 @@ def build(scene=None):
     if profile.use_explicit_inertials:
         compiler_attrs["inertiafromgeom"] = "auto"
     ET.SubElement(root, "compiler", **compiler_attrs)
-    ET.SubElement(root, "option", timestep="0.002", integrator="implicitfast")
+    ts_str = "0.002" if scene.timestep is None else fmt([scene.timestep])
+    ET.SubElement(root, "option", timestep=ts_str, integrator="implicitfast")
     width = max([c.width for c in scene.cameras] + [1280])
     height = max([c.height for c in scene.cameras] + [960])
     visual = ET.SubElement(root, "visual")
@@ -447,10 +595,11 @@ def build(scene=None):
             ET.SubElement(body, "joint", name=joint, type="hinge", axis=fmt(axis), range=fmt(limits), armature="10",
                           damping="0")
         else:
+            fscale = float(scene.friction_scale)
             ET.SubElement(body, "joint", name=joint, type="hinge", axis=fmt(axis), range=fmt(limits),
                           armature=fmt([profile.armature_kg_m2[k]]),
-                          damping=fmt([profile.b_visc_nm_s_rad[k]]),
-                          frictionloss=fmt([profile.c_coul_nm[k]]))
+                          damping=fmt([profile.b_visc_nm_s_rad[k] * fscale]),
+                          frictionloss=fmt([profile.c_coul_nm[k] * fscale]))
         file, rgba = visuals[child]
         ET.SubElement(body, "geom", {"class": "visual"}, name=f"{child}_visual", type="mesh",
                       mesh=add_mesh(f"arm_{os.path.splitext(file)[0].lower()}", os.path.join(mesh_dir, file)),
@@ -469,6 +618,63 @@ def build(scene=None):
     flange = bodies[6]
     ET.SubElement(flange, "site", {"class": "marker"}, name="flange", type="sphere", size="0.004")
 
+    # Optional flange-mounted rigid payload body (exact Link-6 flange frame, kg & m).
+    if scene.payload is not None and float(scene.payload.mass_kg) > 0.0 and profile.use_explicit_inertials:
+        pbody = ET.SubElement(flange, "body", name="flange_payload", pos="0 0 0",
+                              gravcomp=fmt([profile.gravcomp]))
+        ET.SubElement(pbody, "inertial", pos=fmt(scene.payload.com_m),
+                      mass=fmt([scene.payload.mass_kg]),
+                      diaginertia=fmt(scene.payload.inertia_diag()))
+
+    def _emit_flange_geom(parent_el, fg, prefix="flange_tool"):
+        Tfg = matrix(kin.pose_to_matrix(fg.pose))
+        gname = f"{prefix}_{fg.name}"
+        size_m = [v / 1000.0 for v in fg.size]
+        attrs = {
+            "name": gname,
+            "pos": fmt(Tfg[:3, 3]),
+            "quat": fmt(quat(Tfg)),
+            "rgba": fmt(fg.rgba),
+            "group": str(GROUP_TOOL),
+            "contype": str(ARM if fg.contact else 0),
+            "conaffinity": str((WORLD | FREE) if fg.contact else 0),
+        }
+        if fg.shape == "box":
+            attrs.update(type="box", size=fmt([v / 2.0 for v in size_m]))
+        elif fg.shape == "sphere":
+            attrs.update(type="sphere", size=fmt(size_m))
+        else:
+            attrs.update(type=fg.shape, size=fmt([size_m[0], size_m[1] / 2.0]))
+        if fg.friction is not None:
+            attrs["friction"] = fmt(fg.friction)
+        if fg.solref is not None:
+            attrs["solref"] = fmt(fg.solref)
+        if fg.solimp is not None:
+            attrs["solimp"] = fmt(fg.solimp)
+        ET.SubElement(parent_el, "geom", attrs)
+        if fg.contact:
+            labels[gname] = ("tool", fg.name)
+        seen[gname] = f"tool: {fg.name}"
+
+    for fg in scene.flange_geoms:
+        _emit_flange_geom(flange, fg)
+
+    if scene.flange_slide is not None:
+        fs = scene.flange_slide
+        sbody = ET.SubElement(flange, "body", name=f"flange_slide_{fs.name}", pos="0 0 0", gravcomp="1")
+        sm = float(fs.mass_kg)
+        siv = max(1e-6, 0.4 * sm * (0.012 ** 2))
+        ET.SubElement(sbody, "inertial", pos=fmt(fs.com_m), mass=fmt([sm]), diaginertia=fmt([siv, siv, siv]))
+        springref = -float(fs.preload_n) / float(fs.stiffness_n_m) if fs.stiffness_n_m > 0.0 else 0.0
+        ET.SubElement(
+            sbody, "joint", name=fs.name, type="slide", axis=fmt(fs.axis),
+            range=fmt([float(fs.range_mm[0]) / 1000.0, float(fs.range_mm[1]) / 1000.0]),
+            stiffness=fmt([fs.stiffness_n_m]), damping=fmt([fs.damping_n_s_m]),
+            springref=fmt([springref]), limited="true",
+        )
+        for fg in fs.geoms:
+            _emit_flange_geom(sbody, fg, prefix=f"slide_{fs.name}")
+
     # The cell: the tool in use on the flange, zones, frames and targets.
     tool = np.eye(4)
     if cell is not None:
@@ -482,6 +688,8 @@ def build(scene=None):
                           conaffinity=str(WORLD | FREE), rgba="0.55 0.57 0.6 1", size=fmt([c["r"] / 1000.0]), **shape)
             labels[name] = ("tool", "the tool")
             seen[name] = "tool: the tool"
+    elif scene.tcp_mm is not None:
+        tool[:3, 3] = [float(v) / 1000.0 for v in scene.tcp_mm[:3]]
     ET.SubElement(flange, "site", {"class": "marker"}, name="tcp", type="sphere", size="0.005", pos=fmt(tool[:3, 3]),
                   quat=fmt(quat(tool)))
     zones = {}
@@ -527,6 +735,12 @@ def build(scene=None):
             geom.update(type="mesh", mesh=add_mesh(f"obstacle_{o.name}", o.mesh, scale))
             low, high = _stl_bounds(o.mesh) if o.mesh.lower().endswith(".stl") else (np.zeros(3), np.ones(3) * 0.1)
             extent = list((high - low) * scale)
+        if o.friction is not None:
+            geom["friction"] = fmt(o.friction)
+        if o.solref is not None:
+            geom["solref"] = fmt(o.solref)
+        if o.solimp is not None:
+            geom["solimp"] = fmt(o.solimp)
         if o.fixed:
             body.set("mocap", "true")
         else:
