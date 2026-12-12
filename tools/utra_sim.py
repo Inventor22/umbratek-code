@@ -979,8 +979,8 @@ class Arm:
                 return {"ok": True}
             if what == "hand":
                 goal = [math.radians(v) for v in request["joints"]]
-                if self.mode != 2 or self.status != 1 or self.enable != FULL_MASK or self.err:
-                    return {"ok": False, "why": "not in freedrive (motion mode 2, reported moving, motors on, no error)"}
+                if self.mode != 2 or self.status not in (1, 2) or self.enable != FULL_MASK or self.err:
+                    return {"ok": False, "why": "not in freedrive (motion mode 2, motors on, not stopped, no error)"}
                 clamped = [max(lo, min(hi, g)) for g, (lo, hi) in zip(goal, JOINT_LIMITS_RAD)]
                 self.q = self.joints_at(now)
                 self.hand = (now, list(self.q), clamped, float(request.get("seconds", 1.0)), clamped != goal)

@@ -79,14 +79,20 @@ import brain_link
 import brain_protocol as bp
 import cell as cellmod
 import kinematics as kin
+import path_recorder
 import planner as plannermod
 import safety
+import stage7 as stage7mod
 from executor import Interrupted, MoveFailed
 
 STEP_TYPES = ("move", "wait", "set", "pulse", "if", "repeat", "call", "comment", "halt", "learned", "gripper", "count",
-              "retry", "fallback", "home", "notify")
+              "retry", "fallback", "home", "notify", "follow_path", "compliant")
 MOVE_KINDS = ("joint", "line", "planned")
 GRIPPER_ACTIONS = ("open", "close", "grasp")
+COMPLIANT_SUCCESS_CONDITIONS = ("target_reached", "contact_settle", "duration")
+COMPLIANT_GUARD_ACTIONS = ("fail", "fault")
+FOLLOW_PATH_DEFAULT_TCP = 120.0
+FOLLOW_PATH_DEFAULT_BLEND = 8.0
 IO = re.compile(r"^(tool|controller)\.(\d{1,2})$")
 MAX_DEPTH = 6
 MAX_STEPS = 2000
@@ -174,7 +180,7 @@ def dotted(path):
 
 # ---- checking programs ---------------------------------------------------------------------------------------
 
-def check_program(program, cell, load=None, depth=0, seen=None):
+def check_program(program, cell, load=None, depth=0, seen=None, paths=None):
     """A program checked and tidied (ids added where missing); ProgramError says which step is wrong and why."""
     if not isinstance(program, dict):
         raise ProgramError("A program is an object with a name and steps.")
@@ -196,9 +202,12 @@ def check_program(program, cell, load=None, depth=0, seen=None):
         count[0] += 1
         if count[0] > MAX_STEPS:
             raise ProgramError(f"A program may have at most {MAX_STEPS} steps.")
-        if not isinstance(s, dict) or s.get("type") not in STEP_TYPES:
+        raw_type = s.get("type") if isinstance(s, dict) else None
+        if raw_type is None and isinstance(s, dict) and s.get("kind") in ("follow_path", "compliant"):
+            raw_type = s["kind"]
+        if not isinstance(s, dict) or raw_type not in STEP_TYPES:
             raise ProgramError(f"{where(path)}: unknown step {s!r}.")
-        kind = s["type"]
+        kind = raw_type
         sid = s.get("id") or f"s{count[0]}"
         while sid in ids:
             sid += "x"
@@ -283,8 +292,62 @@ def check_program(program, cell, load=None, depth=0, seen=None):
                 if depth + 1 > MAX_DEPTH:
                     raise ProgramError(f"calls nest more than {MAX_DEPTH} deep")
                 if load is not None:
-                    check_program(load(callee), cell, load, depth + 1, seen)
+                    check_program(load(callee), cell, load, depth + 1, seen, paths=paths)
                 o["program"] = callee
+            elif kind == "follow_path":
+                pname = cellmod.check_name(s.get("path"), "path")
+                if paths is not None:
+                    pdoc = paths.load(pname)
+                    path_recorder.validate_knots(pdoc.get("knots"))
+                approach = s.get("approach", True)
+                if not isinstance(approach, bool):
+                    raise ProgramError(f"Unsupported approach flag: {approach!r} (expected true or false).")
+                o["kind"] = "follow_path"
+                o["path"] = pname
+                o["speed_scale"] = number(s.get("speed_scale", 1.0), "speed_scale", 0.05, 2.0)
+                o["max_tcp_mm_s"] = number(s.get("max_tcp_mm_s", FOLLOW_PATH_DEFAULT_TCP), "max_tcp_mm_s", 1.0, 1000.0)
+                o["blend_mm"] = number(s.get("blend_mm", FOLLOW_PATH_DEFAULT_BLEND), "blend_mm", 0.0, 50.0)
+                o["approach"] = approach
+            elif kind == "compliant":
+                preset_id = s.get("preset")
+                if not isinstance(preset_id, str) or preset_id not in stage7mod.STAGE7_PRESETS:
+                    raise ProgramError(
+                        f"Unsupported compliant preset: {preset_id!r} "
+                        f"(expected {', '.join(stage7mod.STAGE7_PRESETS)})."
+                    )
+                preset = stage7mod.STAGE7_PRESETS[preset_id]
+                o["kind"] = "compliant"
+                o["preset"] = preset_id
+                raw_delta = s.get("delta_task_mm_rad", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+                if not isinstance(raw_delta, (list, tuple)) or len(raw_delta) != 6:
+                    raise ProgramError("delta_task_mm_rad must be a 6-element list [dx, dy, dz, drx, dry, drz].")
+                delta = [
+                    number(raw_delta[i], f"delta_task_mm_rad[{i}]", -100.0 if i < 3 else -0.5, 100.0 if i < 3 else 0.5)
+                    for i in range(6)
+                ]
+                o["delta_task_mm_rad"] = delta
+                if s.get("target") is not None and s.get("target") != "":
+                    cell.target(s["target"])
+                    o["target"] = s["target"]
+                f_lim = float(preset["f_lin_max_n"])
+                f_ff_z = preset["f_ff_task"][2] if s.get("f_ff_z_n") is None else s["f_ff_z_n"]
+                o["f_ff_z_n"] = number(f_ff_z, "f_ff_z_n (N)", -f_lim, f_lim)
+                k_z = preset["k_cart"][2] if s.get("k_z_n_m") is None else s["k_z_n_m"]
+                o["k_z_n_m"] = number(k_z, "k_z_n_m (N/m)", 0.0, 2000.0)
+                o["max_duration_s"] = number(s.get("max_duration_s", 10.0), "max_duration_s (s)", 0.1, 120.0)
+                cond = s.get("success_condition", "contact_settle")
+                if cond not in COMPLIANT_SUCCESS_CONDITIONS:
+                    raise ProgramError(
+                        f"Unsupported success_condition: {cond!r} "
+                        f"(expected {', '.join(COMPLIANT_SUCCESS_CONDITIONS)})."
+                    )
+                o["success_condition"] = cond
+                on_trip = s.get("on_guard_trip", "fail")
+                if on_trip not in COMPLIANT_GUARD_ACTIONS:
+                    raise ProgramError(
+                        f"Unsupported on_guard_trip: {on_trip!r} (expected {', '.join(COMPLIANT_GUARD_ACTIONS)})."
+                    )
+                o["on_guard_trip"] = on_trip
             elif kind == "comment":
                 o["text"] = str(s.get("text", ""))[:500]
             elif kind == "halt":
@@ -312,7 +375,7 @@ def check_program(program, cell, load=None, depth=0, seen=None):
                         raise ProgramError(f"a check is an input and the value it must read, not {check!r}")
                     io_name(check.get("input"), "input")
                     o["check"] = {"input": check["input"], "value": int(number(check.get("value"), "input value", 0, 1))}
-        except (ProgramError, cellmod.CellError) as e:
+        except (ProgramError, cellmod.CellError, path_recorder.PathError) as e:
             raise ProgramError(f"{where(path)} ({kind}): {e}")
         return o
 
@@ -352,15 +415,18 @@ def step_list(steps, path):
 
 def programs_using(programs, name, what="target"):
     """The saved programs that use the target `name` (a move to it, a learned step near it, safe home to it), or with
-    `what` "pattern" the pattern (a move to one of its slots, or counting it), or "gripper" the gripper, as
-    'program <name>'."""
+    `what` "pattern" the pattern (a move to one of its slots, or counting it), "gripper" the gripper, or "path" a
+    recorded freedrive path (follow_path), as 'program <name>'."""
     def uses(s):
         kind = s.get("type")
         if what == "pattern":
             return kind in ("move", "count") and s.get("pattern") == name
         if what == "gripper":
             return kind == "gripper" and s.get("gripper") == name
-        return (kind in ("move", "home") and s.get("target") == name) or (kind == "learned" and s.get("near") == name)
+        if what == "path":
+            return kind == "follow_path" and s.get("path") == name
+        return ((kind in ("move", "home", "compliant") and s.get("target") == name)
+                or (kind == "learned" and s.get("near") == name))
     out = []
     for program in programs.names():
         try:
@@ -437,9 +503,9 @@ class Programs:
         except FileNotFoundError:
             raise ProgramError(f"There's no program called {name!r}.")
 
-    def save(self, program, cell, revision=None):
+    def save(self, program, cell, revision=None, paths=None):
         with self.lock:
-            checked = check_program(program, cell, self.load)
+            checked = check_program(program, cell, self.load, paths=paths)
             path = self.path(checked["name"])
             current = 0
             if os.path.exists(path):
@@ -537,9 +603,10 @@ class Runner:
         if mode not in ("run", "step", "dry"):
             raise ProgramError(f"Unsupported mode: {mode!r}.")
         cell = self.panel.cell
+        paths_store = getattr(self.panel, "paths", None)
         if program is None:
             program = self.programs.load(name)
-        checked = check_program(program, cell, self.programs.load)
+        checked = check_program(program, cell, self.programs.load, paths=paths_store)
         if from_path is not None and (not isinstance(from_path, list) or not all(isinstance(i, int) and i >= 0
                                                                                   for i in from_path)):
             raise ProgramError(f"Unsupported starting step: {from_path!r}.")
@@ -627,6 +694,7 @@ class Runner:
         self.counts = None  # a dry run's copy of the patterns' counters
         self.anchor = None  # (step id, line poses, tool) of a straight line under way
         self.homing = None  # (step id, where its retract goes, whether it's done) of a safe home under way
+        self.path_cursor = None  # (step id, next knot index) of a follow_path under way
         self.dropped = None  # (zone, why) when an interlock stopped holding during a move: the pause is the interlock's
         self.total = 0.0
         try:
@@ -721,7 +789,8 @@ class Runner:
             self._steps(program, s[branch], path, depth)
             return
         if kind == "call":
-            callee = check_program(self.programs.load(s["program"]), self.panel.cell, self.programs.load)
+            callee = check_program(self.programs.load(s["program"]), self.panel.cell, self.programs.load,
+                                   paths=getattr(self.panel, "paths", None))
             self.log("call", program=s["program"], path=dotted(path))
             self._steps(callee, callee["steps"], path, depth + 1)
             return
@@ -733,7 +802,7 @@ class Runner:
         with self.lock:
             if self.request == "stop":
                 raise Stopped()
-        self.anchor = self.homing = None  # what failed isn't resumed
+        self.anchor = self.homing = self.path_cursor = None  # what failed isn't resumed
         if self.virtual is not None:
             return
         why = self.panel.why_not_ready()
@@ -790,7 +859,8 @@ class Runner:
                 if self.virtual is None:
                     self.panel.stop(f"{where(path)}: the brain's proposal was refused")
                 raise Faulted(f"{where(path)}: {e}", path, getattr(e, "hit", None))
-            except (ProgramError, cellmod.CellError, plannermod.PlanError, brain_link.BrainError) as e:
+            except (ProgramError, cellmod.CellError, plannermod.PlanError, brain_link.BrainError,
+                    path_recorder.PathError, stage7mod.Stage7RefusalError, stage7mod.Stage7ValidationError) as e:
                 if self.request == "stop":
                     raise Stopped()
                 self.log("step.failed", id=s["id"], reason=str(e))
@@ -903,6 +973,12 @@ class Runner:
             raise HaltHere(s["message"])
         if kind == "learned":
             self._learned(program, s, path)
+            return
+        if kind == "follow_path":
+            self._follow_path(program, s)
+            return
+        if kind == "compliant":
+            self._compliant(program, s, path)
             return
         if kind == "move":
             s = self._slotted(s)
@@ -1067,6 +1143,230 @@ class Runner:
         else:
             self._execute(plan)
         self.homing = None
+
+    def _follow_path(self, program, s):
+        """Execute a recorded continuous freedrive path after whole-path pre-execution safety checking.
+
+        Every knot and segment (approach + all knot segments) is checked before any motion starts, respecting
+        joint limits, self/cart/floor/tool/zone collisions, guarded-zone interlocks, reduced speed, override,
+        hold-to-move, Pause/Resume (re-plans cleanly from current pose onto the remaining knots), and STOP.
+        """
+        panel, dry = self.panel, self.virtual is not None
+        start = self.virtual if dry else panel.current_joints()
+        start_knot = 0
+        if not dry and self.path_cursor is not None and self.path_cursor[0] == s["id"]:
+            start_knot = self.path_cursor[1]
+        plan = panel.plan_follow_path(
+            s, start, program["speed"]["joint"], bool(program.get("fullSpeed")), self.override,
+            dry=dry, start_knot=start_knot,
+        )
+        if getattr(plan, "speed_capped", False):
+            why = ("the program isn't marked for full speed" if not program.get("fullSpeed")
+                   else "the server's reduced speed is on")
+            self.log("speed.capped", speed=REDUCED_SPEED_MM_S, reason=f"reduced speed: {why}")
+        self.log("move.planned", text=plan.text, durationS=round(plan.duration, 2),
+                 pathName=s["path"], segments=len(plan.segments), blendMm=s["blend_mm"])
+        if dry:
+            self._guards(plan)
+            self.virtual = plan.goal
+            self.total += plan.duration
+            return
+        if not plan.segments:
+            self.path_cursor = None
+            return
+        knot_indices = getattr(plan, "knot_indices", [])
+        base_desc = describe(s)
+        total_segs = len(plan.segments)
+
+        def on_path_event(event, **detail):
+            self.log(event, **detail)
+            seg_num = detail.get("segment")
+            if event == "move.sent" and seg_num:
+                with self.lock:
+                    self.step_text = f"{base_desc} \u00b7 segment {seg_num}/{total_segs}"
+            elif event == "move.arrived" and seg_num and seg_num - 1 < len(knot_indices):
+                done_knot = knot_indices[seg_num - 1]
+                self.path_cursor = (s["id"], min(done_knot + 1, knot_indices[-1]))
+
+        self.path_cursor = (s["id"], start_knot)
+        panel.executor.execute(plan, self._watching(plan), on_path_event)
+        self.path_cursor = None
+
+    def _compliant(self, program, s, path):
+        """Run a Stage 7 native 400 Hz torque-mode Cartesian impedance step with fail-closed gates and guaranteed exit.
+
+        1. Pre-entry gates (enforced in BOTH Dry Run & Live Run): Stage 7 impedance admitted, verified sealed payload
+           profile (refuses unverified raw 0x45 payloads), and full swept-volume collision/limit/interlock check.
+        2. Enter via _stage7_impedance_enter, stream ramped _stage7_impedance_set_target with deadman renewal while
+           watching tank energy, alpha_tank, linear/rotational deviation, interlocks, Pause, hold-to-move, and STOP.
+        3. Always exit cleanly back to armed-hold via _stage7_impedance_exit in finally:.
+        4. Guard trips (slip, tank depletion, path deviation) map to catchable Failed when on_guard_trip == 'fail'
+           (allowing Retry/Fallback recovery) or uncatchable Faulted when on_guard_trip == 'fault'. Controller faults
+           remain uncatchable Faulted always.
+        """
+        panel, dry = self.panel, self.virtual is not None
+        start = self.virtual if dry else panel.current_joints()
+        plan, t_start, t_goal, dist_mm, turn_deg, _ = panel.plan_compliant(s, start, dry=dry)
+        preset = stage7mod.STAGE7_PRESETS[s["preset"]]
+        max_dur = float(s["max_duration_s"])
+        cond = s["success_condition"]
+        scale = max(0.1, self.override / 100.0)
+        if dry:
+            self._guards(plan)
+            if cond == "duration":
+                est = max_dur
+            else:
+                v_lin = min(30.0, REDUCED_SPEED_MM_S) * scale
+                est = min(max_dur, max(0.35, dist_mm / max(v_lin, 1.0) + 0.35))
+            self.log("compliant.dry", preset=s["preset"], fFfZ=s["f_ff_z_n"], kZ=s["k_z_n_m"],
+                     maxDurationS=max_dur, successCondition=cond, distMm=round(dist_mm, 1),
+                     turnDeg=round(turn_deg, 1), estimateS=round(est, 2))
+            self.virtual = plan.goal
+            self.total += est
+            return
+
+        tool = panel.cell.tool_matrix()
+        inv_tool = kin.invert(tool)
+        k_cart = list(preset["k_cart"])
+        k_cart[2] = float(s["k_z_n_m"])
+        f_ff_task = list(preset["f_ff_task"])
+        f_ff_task[2] = float(s["f_ff_z_n"])
+        enter_args = {
+            "preset": s["preset"],
+            "k_cart": k_cart,
+            "d_cart": list(preset["d_cart"]),
+            "f_ff_task": f_ff_task,
+        }
+
+        panel.stage7_impedance_enter(enter_args, from_runner=True)
+        entered = True
+        exited = False
+        exit_reason = "impedance_program_abort"
+        t0 = time.monotonic()
+        self.log("compliant.enter", preset=s["preset"], kZ=s["k_z_n_m"], fFfZ=s["f_ff_z_n"],
+                 maxDurationS=max_dur, successCondition=cond, onGuardTrip=s["on_guard_trip"],
+                 distMm=round(dist_mm, 1))
+
+        watch_fn = self._watching(plan)
+        base_desc = describe(s)
+        v_lin = min(30.0, REDUCED_SPEED_MM_S) * scale
+        v_rot = 15.0 * scale
+        ramp_s = (min(max_dur * 0.8, max(0.25, dist_mm / max(v_lin, 1.0), turn_deg / max(v_rot, 1.0)))
+                  if (dist_mm > 0.01 or turn_deg > 0.01) else 0.0)
+        last_send = 0.0
+        settled_since = None
+        prev_dev = None
+
+        def _handle_guard_trip(st_snap):
+            nonlocal exited
+            exited = True
+            c = st_snap["commission"]
+            im = st_snap["impedance"]
+            trip = c.get("stage7_last_impedance_exit_reason") or "impedance_guard_trip"
+            if self.request == "stop":
+                raise Stopped()
+            self.log("compliant.guard_trip", reason=trip, tankEnergyJ=c["stage7_tank_energy_j"],
+                     alphaTank=c["stage7_alpha_tank"], devLinMm=im["devLinMm"], devRotDeg=im["devRotDeg"],
+                     onGuardTrip=s["on_guard_trip"])
+            if s["on_guard_trip"] == "fault":
+                raise Faulted(f"{where(path)}: compliant guard tripped ({trip})", path)
+            raise ProgramError(f"compliant guard tripped ({trip})")
+
+        try:
+            while True:
+                why = watch_fn()
+                if why:
+                    exit_reason = "impedance_operator_stop" if self.request == "stop" else "impedance_operator_pause"
+                    raise Interrupted(why)
+                frame, age = panel.frame, time.monotonic() - panel.frame_at
+                if frame is None or age > 4.5:
+                    exit_reason = "impedance_comms_lost"
+                    panel.stop("the controller's status went quiet")
+                    raise MoveFailed("the controller's status went quiet")
+                if frame["err"]:
+                    exit_reason = "impedance_controller_fault"
+                    panel.stop(f"the controller reported error {frame['err']}")
+                    raise MoveFailed(f"the controller reported error {frame['err']}")
+                if frame["enable"] & panel.mask != panel.mask or frame["status"] == 4:
+                    exit_reason = "impedance_arm_stopped"
+                    panel.stop("the arm stopped or switched off during compliant step")
+                    raise MoveFailed("the arm stopped or switched off during compliant step")
+
+                st = panel.stage7_status(include_catalog=False, force_poll=True)
+                comm, imp = st["commission"], st["impedance"]
+                if not comm["stage7_impedance_active"]:
+                    _handle_guard_trip(st)
+
+                now = time.monotonic()
+                elapsed = now - t0
+                u = 1.0 if ramp_s <= 0.0 else min(1.0, elapsed / ramp_s)
+                if now - last_send >= 0.10 or last_send == 0.0:
+                    t_cmd = kin.interpolate(t_start, t_goal, u)
+                    flange_pose = kin.controller_pose(kin.mul(t_cmd, inv_tool))
+                    try:
+                        panel.stage7_impedance_set_target(
+                            {"target_pose_mm_rad": [round(v, 4) for v in flange_pose], "renew_deadman": True},
+                            from_runner=True,
+                        )
+                    except stage7mod.Stage7RefusalError:
+                        st_re = panel.stage7_status(include_catalog=False, force_poll=True)
+                        if not st_re["commission"]["stage7_impedance_active"]:
+                            _handle_guard_trip(st_re)
+                        raise
+                    last_send = now
+
+                with self.lock:
+                    self.step_text = (
+                        f"{base_desc} \u00b7 tank {comm['stage7_tank_energy_j']:.2f} J "
+                        f"(\u03b1 {int(round(comm['stage7_alpha_tank'] * 100))}%) \u00b7 {elapsed:.1f}/{max_dur:g} s"
+                    )
+
+                if cond == "duration":
+                    if elapsed >= max_dur:
+                        exit_reason = "impedance_program_complete"
+                        break
+                elif cond == "target_reached":
+                    tol_lin = max(4.0, imp["maxDevLinMm"] * 0.35)
+                    tol_rot = max(3.0, imp["maxDevRotDeg"] * 0.35)
+                    if u >= 1.0 and elapsed >= max(0.25, ramp_s) and imp["devLinMm"] <= tol_lin and imp["devRotDeg"] <= tol_rot:
+                        settled_since = now if settled_since is None else settled_since
+                        if now - settled_since >= 0.15:
+                            exit_reason = "impedance_program_complete"
+                            break
+                    else:
+                        settled_since = None
+                    if elapsed >= max_dur:
+                        exit_reason = "impedance_program_timeout"
+                        raise ProgramError(f"compliant step ({s['preset']}) did not reach target within {max_dur:g} s")
+                else:  # contact_settle
+                    cur_dev = (imp["devLinMm"], imp["devRotDeg"])
+                    if u >= 1.0 and elapsed >= max(0.30, ramp_s) and prev_dev is not None:
+                        if abs(cur_dev[0] - prev_dev[0]) <= 0.5 and abs(cur_dev[1] - prev_dev[1]) <= 0.5:
+                            settled_since = now if settled_since is None else settled_since
+                            if now - settled_since >= 0.25:
+                                exit_reason = "impedance_program_complete"
+                                break
+                        else:
+                            settled_since = None
+                    else:
+                        settled_since = None
+                    prev_dev = cur_dev
+                    if elapsed >= max_dur:
+                        exit_reason = "impedance_program_timeout"
+                        raise ProgramError(f"compliant step ({s['preset']}) did not settle within {max_dur:g} s")
+
+                time.sleep(0.05)
+        finally:
+            if entered and not exited:
+                try:
+                    panel.stage7_impedance_exit({"reason": exit_reason}, from_runner=True)
+                except Exception:
+                    if panel._stage7_impedance_active():
+                        panel.stop("failed to exit compliant impedance mode")
+                st_end = panel.stage7_status(include_catalog=False, force_poll=True)
+                c_end = st_end["commission"]
+                self.log("compliant.exit", reason=exit_reason, seconds=round(time.monotonic() - t0, 2),
+                         tankEnergyJ=c_end["stage7_tank_energy_j"], alphaTank=c_end["stage7_alpha_tank"])
 
     # -- steps the brain proposes ------------------------------------------------------------------------------------
     def _tool_cap(self, program):
@@ -1277,6 +1577,13 @@ def describe(s):
         return f"{'Straight line' if s['kind'] == 'line' else 'Joint move'} to {to}{extra}"
     if kind == "learned":
         return f"Learned skill {s['skill']} near {s['near']}"
+    if kind == "follow_path":
+        scale = f" at {s['speed_scale']:g}\u00d7" if s.get("speed_scale", 1.0) != 1.0 else ""
+        return f"Follow path {s['path']}{scale} (max {s['max_tcp_mm_s']:g} mm/s)"
+    if kind == "compliant":
+        preset_name = stage7mod.STAGE7_PRESETS.get(s["preset"], {}).get("name", s["preset"])
+        to = f" toward {s['target']}" if s.get("target") else ""
+        return f"Compliant {preset_name}{to} (F_ff Z {s['f_ff_z_n']:+g} N, K_z {s['k_z_n_m']:g} N/m)"
     if kind == "wait":
         return f"Wait {s['seconds']:g} s" if "seconds" in s else f"Wait for {s['input']} = {s['value']}"
     if kind == "set":

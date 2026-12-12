@@ -761,6 +761,8 @@ class Stage7SimEngine:
         self.dev_lin_m = 0.0
         self.dev_rot_rad = 0.0
         self.contact_force_n = [0.0, 0.0, 0.0]
+        self.target_pose_mm_rad = None
+        self.deadman_renewals = 0
         self._sim_ext_force_n = [0.0, 0.0, 0.0]
         self._sim_dev_lin_override_m = None
         self._sim_dev_rot_override_rad = None
@@ -1235,6 +1237,8 @@ class Stage7SimEngine:
                 self.trip_on_tank_depletion = args.get("trip_on_tank_depletion", True)
                 self.dev_lin_m = 0.0
                 self.dev_rot_rad = 0.0
+                self.target_pose_mm_rad = None
+                self.deadman_renewals = 0
                 self._sim_ext_force_n = [0.0, 0.0, 0.0]
                 self._sim_dev_lin_override_m = None
                 self._sim_dev_rot_override_rad = None
@@ -1266,6 +1270,10 @@ class Stage7SimEngine:
                     self.k_cart = list(args["k_cart"])
                 if "d_cart" in args:
                     self.d_cart = list(args["d_cart"])
+                if "target_pose_mm_rad" in args:
+                    self.target_pose_mm_rad = list(args["target_pose_mm_rad"])
+                if args.get("renew_deadman"):
+                    self.deadman_renewals += 1
                 if "delta_task_mm_rad" in args:
                     dx, dy, dz, drx, dry, drz = args["delta_task_mm_rad"]
                     d_lin = math.sqrt(dx * dx + dy * dy + dz * dz) / 1000.0

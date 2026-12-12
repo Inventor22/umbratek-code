@@ -35,6 +35,16 @@ let selected = null;  // the selected step's path (indexes from 0); new steps go
 let shownRun = "";  // what the step lamps last showed
 let lastEventKey = null;
 let eventsBusy = false;
+let savedPaths = [];  // GET /api/paths summaries
+let savedPathsLoaded = false;
+let savedPathsCount = -1;
+let draftPath = null;  // last stopped/conditioned path draft with tcp_points_m
+let previewedPath = null;  // {name, points, clear} shown in the 3D view
+const S7_PRESETS = (P.config && P.config.stage7 && P.config.stage7.presets) || {
+  peg_in_hole: {name: "Peg-in-Hole", k_cart: [120, 120, 400, 4, 4, 18], f_ff_task: [0, 0, -6.0, 0, 0, 0], f_lin_max_n: 15.0},
+  pen_leaf_spring: {name: "Leaf-Spring Pen", k_cart: [900, 900, 250, 25, 25, 15], f_ff_task: [0, 0, -0.5, 0, 0, 0], f_lin_max_n: 4.5},
+  chess_placement: {name: "Chess Placement", k_cart: [700, 700, 200, 18, 18, 12], f_ff_task: [0, 0, 0.0, 0, 0, 0], f_lin_max_n: 6.0},
+};
 
 // ---- talking to the server ----
 async function getJson(path) {
@@ -462,6 +472,20 @@ function describeStep(s) {
       if (s.check) text += `, then ${s.check.input} = ${s.check.value}`;
       return text;
     }
+    case "follow_path": {
+      let text = `Follow path ${s.path}`;
+      if (s.speed_scale !== undefined && Math.abs(s.speed_scale - 1) > 1e-3) text += ` at ${fix(s.speed_scale, 2)}×`;
+      if (s.approach === false) text += " (no approach)";
+      return text;
+    }
+    case "compliant": {
+      const pName = (S7_PRESETS[s.preset] && S7_PRESETS[s.preset].name) || s.preset;
+      let text = `Compliant ${pName}`;
+      if (s.target) text += ` toward ${s.target}`;
+      const d = s.delta_task_mm_rad || [0, 0, 0, 0, 0, 0];
+      if (d[0] || d[1] || d[2]) text += ` · Δ(${fix(d[0], 0)}, ${fix(d[1], 0)}, ${fix(d[2], 0)}) mm`;
+      return text;
+    }
     case "gripper": {
       const mass = s.part && s.part.mass;
       return `${GRIP_WORDS[s.action] || s.action} ${s.gripper}${s.action === "grasp" && mass ? `, a ${fix(mass, 2)} kg part` : ""}`;
@@ -543,6 +567,17 @@ function brainPart(s) {
 // A step's problem, shown in Alarm Red: a target, gripper or pattern that's gone, a target out of reach, a pattern used
 // up, or a brain it needs that isn't there.
 function stepProblem(s) {
+  if (s.type === "follow_path") {
+    if (savedPathsLoaded && !savedPaths.some((p) => p.name === s.path)) return "no such recorded path";
+    return "";
+  }
+  if (s.type === "compliant") {
+    const s7 = status && status.stage7;
+    if (s7 && s7.impedance && !s7.impedance.admitted) return "Stage 7 unavailable";
+    if (s7 && s7.payload && !s7.payload.verified) return "unverified payload (0x45)";
+    if (s.target && cell && !cell.cell.targets[s.target]) return "no such target";
+    return "";
+  }
   if (!cell) return "";
   const data = cell.cell;
   if (s.type === "gripper" && !data.grippers[s.gripper]) return "no such gripper";
@@ -566,9 +601,33 @@ function stepProblem(s) {
   return "";
 }
 
+function stepBadge(s) {
+  if (s.type === "follow_path") {
+    const meta = savedPaths.find((p) => p.name === s.path);
+    const label = meta
+      ? `PATH · ${meta.knot_count} knots · ${Math.round(meta.tcp_length_mm)} mm`
+      : `PATH · max ${fix(s.max_tcp_mm_s ?? 120, 0)} mm/s`;
+    return el("span", "step-badge badge-path", label);
+  }
+  if (s.type === "compliant") {
+    const pName = (S7_PRESETS[s.preset] && S7_PRESETS[s.preset].name) || s.preset;
+    const fz = Number(s.f_ff_z_n ?? 0);
+    const fTxt = fz === 0 ? "0 N Z" : `${fz > 0 ? "+" : "\u2212"}${fix(Math.abs(fz), Number.isInteger(fz) ? 0 : 1)} N Z`;
+    return el("span", "step-badge badge-compliant", `COMPLIANT · ${pName} · ${fTxt}`);
+  }
+  return null;
+}
+
 // A step's note in Printed Grey: the brain's part, or where a pattern's counter stands.
 function stepCue(s) {
   if (brainPart(s)) return brainPart(s);
+  if (s.type === "follow_path") {
+    return `max ${fix(s.max_tcp_mm_s ?? 120, 0)} mm/s · blend ${fix(s.blend_mm ?? 8, 0)} mm`;
+  }
+  if (s.type === "compliant") {
+    return `K_z ${fix(s.k_z_n_m ?? 400, 0)} N/m · ${fix(s.max_duration_s ?? 10, 1)} s · `
+      + `${s.on_guard_trip === "fault" ? "fault on trip" : "retryable"}`;
+  }
   if (s.type === "move" && s.pattern !== undefined && s.slot === undefined && cell && cell.patterns[s.pattern]) {
     const next = (status && status.counters && status.counters[s.pattern]) || 1;
     return `slot ${next} of ${cell.patterns[s.pattern].count} next`;
@@ -619,6 +678,8 @@ function renderSteps() {
     const pick = el("button", "pick");
     pick.type = "button";
     pick.append(el("span", "num", pathText(x.path)), el("span", "text", describeStep(x.s)));
+    const badge = stepBadge(x.s);
+    if (badge) pick.lastChild.append(badge);
     const problem = stepProblem(x.s);
     if (problem) pick.lastChild.append(el("span", "cue bad", ` ${problem}`));
     else if (stepCue(x.s)) pick.lastChild.append(el("span", "cue", ` · ${stepCue(x.s)}`));
@@ -655,7 +716,8 @@ function renderSteps() {
 function markCurrent() {
   const r = runOf(status);
   const mine = Boolean(program) && r.program === program.name && !r.manual;
-  const key = mine ? `${r.state}|${r.mode}|${r.path ? pathText(r.path) : ""}` : "";
+  const liveTail = mine && r.step && r.step.includes(" \u00b7 ") ? r.step.slice(r.step.indexOf(" \u00b7 ") + 3) : "";
+  const key = mine ? `${r.state}|${r.mode}|${r.path ? pathText(r.path) : ""}|${liveTail}` : "";
   if (key === shownRun) return;
   shownRun = key;
   const on = !mine || !r.path ? null : r.state === "faulted" ? "dead"
@@ -665,14 +727,23 @@ function markCurrent() {
   for (const li of $("steps").children) {
     const lamp = li.querySelector(".led");
     if (!lamp) continue;
+    const oldLive = li.querySelector(".step-live");
     if (on && li.dataset.path === at) {
       lamp.dataset.on = on;
       li.dataset.current = on;
       li.setAttribute("aria-current", "step");
+      if (liveTail && (on === "moving" || on === "slow")) {
+        const node = oldLive || el("span", "step-live");
+        setText(node, `\u00b7 ${liveTail}`);
+        if (!oldLive) li.querySelector(".pick .text").append(node);
+      } else if (oldLive) {
+        oldLive.remove();
+      }
     } else {
       delete lamp.dataset.on;
       delete li.dataset.current;
       li.removeAttribute("aria-current");
+      if (oldLive) oldLive.remove();
     }
   }
   // Keep the step the run is on in sight, scrolling the list only (never the page).
@@ -756,6 +827,8 @@ function insertWhere() {
 // ---- Program: adding a step ----
 const SHOWN = {
   joint: ["stepTarget", "back", "speed"], line: ["stepTarget", "back", "speed"], planned: ["stepTarget", "back", "speed"],
+  follow_path: ["stepPath", "followPath"],
+  compliant: ["stepCompPreset", "compliant", "stepCompGuard"],
   learned: ["near", "stepTarget", "stepSkill", "learned", "speed"], wait: ["seconds"],
   waitInput: ["stepIoLine", "stepIoBit", "stepValue", "timeout"], set: ["stepIoLine", "stepIoBit", "stepValue"],
   pulse: ["stepIoLine", "stepIoBit", "seconds"], halt: ["stepText"], comment: ["stepText"],
@@ -766,12 +839,14 @@ const PATTERN = "pattern:";  // a move's target select lists patterns too, as "p
 
 function renderComposer() {
   const type = $("stepType").value;
-  const shown = SHOWN[type];
+  const shown = SHOWN[type] || [];
   for (const id of ["stepTarget", "stepSkill", "stepIoLine", "stepIoBit", "stepValue", "stepText", "stepGrip",
-    "stepGripper", "stepPattern", "stepCount"]) {
+    "stepGripper", "stepPattern", "stepCount", "stepPath", "stepCompPreset", "stepCompGuard"]) {
     $(id).hidden = !shown.includes(id);
   }
   for (const node of $("composer").querySelectorAll("[data-for]")) node.hidden = !shown.includes(node.dataset.for);
+  $("quickFollowPath").classList.toggle("quick-active", type === "follow_path");
+  $("quickCompliant").classList.toggle("quick-active", type === "compliant");
   $("stepPart").closest("label").hidden = !(type === "gripper" && grip.value === "grasp");
   setText($("stepSpeedUnit"), type === "line" ? "mm/s" : "°/s");
   $("stepSpeed").max = type === "line" ? "1000" : "120";
@@ -785,6 +860,8 @@ function renderComposer() {
     ...targets.filter(([, t]) => type !== "line" || !t.joints).map(([name, t]) => [name, t.joints ? `${name} (joints)` : name]),
     ...(moves ? Object.keys(data.patterns).map((name) => [PATTERN + name, `${name}'s next slot (pattern)`]) : []),
   ], type === "line" ? "No tool targets yet" : "No targets yet");
+  fillSelect($("stepPath"), savedPaths.map((p) => [p.name, `${p.name} (${p.knot_count} knots · ${Math.round(p.tcp_length_mm)} mm)`]),
+    "No recorded paths yet");
   fillSelect($("stepGripper"), Object.keys(data.grippers).map((name) => [name, name]), "No grippers yet");
   fillSelect($("stepPattern"), Object.keys(data.patterns).map((name) => [name, name]), "No patterns yet");
   const brain = status && status.brain;
@@ -803,6 +880,33 @@ function composedStep() {
   const value = Number(ioValue.value);
   const speed = $("stepSpeed").value.trim() ? num("stepSpeed") : undefined;
   switch (type) {
+    case "follow_path": {
+      const pname = $("stepPath").value;
+      if (!pname) return {why: "Record and save a continuous freedrive path in Teach first."};
+      return {
+        type: "follow_path",
+        kind: "follow_path",
+        path: pname,
+        speed_scale: num("stepPathScale") || 1.0,
+        max_tcp_mm_s: num("stepPathTcp") || 120.0,
+        blend_mm: num("stepPathBlend"),
+        approach: Boolean($("stepPathApproach").checked),
+      };
+    }
+    case "compliant": {
+      const preset = compPreset.value || "peg_in_hole";
+      return {
+        type: "compliant",
+        kind: "compliant",
+        preset,
+        delta_task_mm_rad: [num("stepCompDx"), num("stepCompDy"), num("stepCompDz"), 0, 0, 0],
+        f_ff_z_n: num("stepCompFffZ"),
+        k_z_n_m: num("stepCompKz"),
+        max_duration_s: num("stepCompTime") || 10.0,
+        success_condition: $("stepCompCond").value || "contact_settle",
+        on_guard_trip: compGuard.value || "fail",
+      };
+    }
     case "joint":
     case "line":
     case "planned": {
@@ -865,6 +969,25 @@ const ioLine = choice("stepIoLine");
 const ioValue = choice("stepValue");
 const grip = choice("stepGrip", () => renderComposer());
 const countWay = choice("stepCount");
+const compPreset = choice("stepCompPreset", (presetId) => {
+  const p = S7_PRESETS[presetId];
+  if (!p) return;
+  $("stepCompFffZ").min = String(-p.f_lin_max_n);
+  $("stepCompFffZ").max = String(p.f_lin_max_n);
+  $("stepCompFffZ").value = Number(p.f_ff_task[2]).toFixed(1);
+  $("stepCompKz").value = String(Math.round(p.k_cart[2]));
+});
+const compGuard = choice("stepCompGuard");
+$("quickFollowPath").addEventListener("click", () => {
+  $("stepType").value = "follow_path";
+  renderComposer();
+  $("stepPath").focus();
+});
+$("quickCompliant").addEventListener("click", () => {
+  $("stepType").value = "compliant";
+  renderComposer();
+  $("stepCompDz").focus();
+});
 $("stepAdd").addEventListener("click", async (event) => {
   const step = composedStep();
   if (!program) return;
@@ -933,6 +1056,10 @@ function eventText(e) {
     case "skill.hold": return `${at}: ${e.seconds} s still, as the skill asked`;
     case "skill.done": return `${at}: ${e.skill} done after ${e.bursts} burst${e.bursts === 1 ? "" : "s"}${e.note ? `: ${e.note}` : ""}`;
     case "skill.end": return `${at}: ${e.skill} ended (${e.outcome})`;
+    case "compliant.dry": return `${at}: would run compliant ${e.preset} (F_ff Z ${e.fFfZ} N, K_z ${e.kZ} N/m, est ${e.estimateS} s; dry run)`;
+    case "compliant.enter": return `${at}: entered Stage 7 compliant ${e.preset} (F_ff Z ${e.fFfZ} N, K_z ${e.kZ} N/m)`;
+    case "compliant.guard_trip": return `${at}: compliant guard tripped (${e.reason}; tank ${e.tankEnergyJ} J, α ${Math.round((e.alphaTank || 0) * 100)}%)`;
+    case "compliant.exit": return `${at}: exited Stage 7 compliant mode (${e.reason}) in ${e.seconds} s (tank ${e.tankEnergyJ} J)`;
     case "dry.would-set": return `${at}: would set ${e.output} to ${e.value} (dry run)`;
     case "dry.would-pulse": return `${at}: would pulse ${e.output} for ${e.seconds} s (dry run)`;
     case "dry.halt": return `${at}: would halt: ${e.message} (dry run)`;
@@ -949,7 +1076,7 @@ function eventText(e) {
   }
 }
 
-const BAD_EVENTS = ["run.faulted", "run.stopped", "step.interrupted", "brain.refused", "step.failed", "retry.spent"];
+const BAD_EVENTS = ["run.faulted", "run.stopped", "step.interrupted", "brain.refused", "step.failed", "retry.spent", "compliant.guard_trip"];
 
 async function refreshEvents(s) {
   if (!s || !s.run) return;
@@ -1259,6 +1386,283 @@ $("recordKey").addEventListener("click", async (event) => {
   }
 });
 $("recordName").addEventListener("keydown", (event) => { if (event.key === "Enter") $("recordKey").click(); });
+
+// ---- Teach: continuous freedrive path recording, saved paths, and 3D path ribbon preview ----
+async function loadSavedPaths() {
+  try {
+    const reply = await getJson("/api/paths");
+    if (!reply.ok) return;
+    savedPaths = reply.paths || [];
+    savedPathsLoaded = true;
+    savedPathsCount = savedPaths.length;
+    if (previewedPath && !savedPaths.some((p) => p.name === previewedPath.name)) {
+      previewedPath = null;
+    }
+    renderSavedPaths();
+    if (program) renderSteps();
+    else renderComposer();
+  } catch (e) {
+    // retry on next status poll
+  }
+}
+
+function syncPathPreview3D(s) {
+  const view = P.view();
+  if (!view || !view.setPathPreview) return;
+  const rec = s && s.pathRecorder;
+  if (rec && rec.recording && Array.isArray(rec.livePointsM) && rec.livePointsM.length >= 2) {
+    view.setPathPreview({points: rec.livePointsM, name: $("pathName").value.trim() || "recording", live: true, clear: true});
+    return;
+  }
+  if (draftPath && Array.isArray(draftPath.tcp_points_m) && draftPath.tcp_points_m.length >= 2) {
+    view.setPathPreview({
+      points: draftPath.tcp_points_m,
+      name: $("pathName").value.trim() || "draft",
+      live: false,
+      clear: draftPath.collision_preview ? draftPath.collision_preview.clear : true,
+    });
+    return;
+  }
+  if (previewedPath && Array.isArray(previewedPath.points) && previewedPath.points.length >= 2) {
+    view.setPathPreview(previewedPath);
+    return;
+  }
+  view.setPathPreview(null);
+}
+
+function renderPathRecorder(s) {
+  const live = Boolean(s && s.live);
+  const fd = Boolean(live && s.freedrive);
+  const r = runOf(s);
+  const rec = (s && s.pathRecorder) || {recording: false, sampleCount: 0, elapsedS: 0, tcpLengthMm: 0, hasSamples: false, hasDraft: false};
+  const recording = Boolean(rec.recording);
+  const hasCapturable = Boolean(recording || draftPath || rec.hasDraft || rec.hasSamples);
+
+  const toggle = $("pathRecToggle");
+  toggle.classList.toggle("recording", recording);
+  setText($("pathRecToggleLabel"), recording ? "Stop Recording" : "Record Path");
+  toggle.disabled = !(recording || (fd && !RUN_BUSY.includes(r.state)));
+
+  const pill = $("pathRecPill");
+  if (recording) {
+    pill.dataset.state = "recording";
+    setText($("pathRecPillText"), `REC · ${rec.sampleCount} samples · ${fix(rec.elapsedS, 1)} s · ${fix(rec.tcpLengthMm, 0)} mm`);
+  } else if (draftPath || rec.draft) {
+    const d = draftPath || rec.draft;
+    const clear = d.collision_preview ? d.collision_preview.clear : d.clear !== false;
+    pill.dataset.state = clear ? "draft" : "warn";
+    const knots = d.knot_count ?? d.knotCount;
+    const len = d.tcp_length_mm ?? d.tcpLengthMm;
+    const raw = d.raw_samples ?? d.rawSamples;
+    setText($("pathRecPillText"), `DRAFT · ${raw} → ${knots} knots · ${fix(len, 0)} mm`);
+  } else if (rec.hasSamples) {
+    pill.dataset.state = "draft";
+    setText($("pathRecPillText"), `CAPTURED · ${rec.sampleCount} samples · ready to save`);
+  } else {
+    pill.dataset.state = "idle";
+    setText($("pathRecPillText"), fd ? "READY · Press Record Path & guide arm" : "IDLE · Enter freedrive to record");
+  }
+
+  const bar = $("pathDraftBar");
+  const dInfo = draftPath || (rec.draft ? {
+    raw_samples: rec.draft.rawSamples, knot_count: rec.draft.knotCount, tcp_length_mm: rec.draft.tcpLengthMm,
+    max_joint_swing_deg: rec.draft.maxJointSwingDeg, duration_s: rec.draft.durationS,
+    min_clearance_mm: rec.draft.minClearanceMm,
+    collision_preview: {clear: rec.draft.clear, reason: rec.draft.reason},
+  } : null);
+  bar.hidden = !dInfo;
+  if (dInfo) {
+    const clear = dInfo.collision_preview ? dInfo.collision_preview.clear : true;
+    bar.classList.toggle("warn", !clear);
+    setText($("pathDraftText"),
+      `${dInfo.raw_samples} samples → ${dInfo.knot_count} knots · ${fix(dInfo.tcp_length_mm, 1)} mm TCP · `
+      + `${fix(dInfo.max_joint_swing_deg, 1)}° swing · ${fix(dInfo.duration_s, 2)} s`);
+    const clrTxt = !clear
+      ? (dInfo.collision_preview.reason || "collision warning")
+      : dInfo.min_clearance_mm !== null && dInfo.min_clearance_mm !== undefined
+        ? `Clear · min clearance ${fix(dInfo.min_clearance_mm, 0)} mm`
+        : "Clear";
+    setText($("pathDraftClearance"), clrTxt);
+  }
+
+  const intoOk = Boolean(program) && !(RUN_BUSY.includes(r.state) && r.program === program.name);
+  $("pathSaveKey").disabled = !hasCapturable;
+  $("pathSaveAddKey").disabled = !intoOk || (!hasCapturable && !savedPaths.length);
+  $("pathDiscardKey").hidden = !(draftPath || rec.hasDraft || (rec.hasSamples && !recording));
+}
+
+function renderSavedPaths() {
+  const list = $("savedPaths");
+  const r = runOf(status);
+  const intoOk = Boolean(program) && !(RUN_BUSY.includes(r.state) && r.program === program.name);
+  list.replaceChildren(...savedPaths.map((p) => {
+    const detail = `${p.knot_count} knots (from ${p.raw_samples}) · ${fix(p.tcp_length_mm, 1)} mm · ${fix(p.duration_s, 1)} s · tol ${fix(p.simplify_tol_mm, 1)} mm`;
+    const cue = p.min_clearance_mm !== null && p.min_clearance_mm !== undefined
+      ? `min clearance ${fix(p.min_clearance_mm, 0)} mm` : "";
+    const {li, acts} = row(p.name, detail, cue);
+    const isPreviewing = Boolean(previewedPath && previewedPath.name === p.name);
+    const prevKey = miniKey(isPreviewing ? "Hide 3D" : "Preview in 3D", `Preview path ${p.name} in 3D view`, async (key) => {
+      if (previewedPath && previewedPath.name === p.name) {
+        previewedPath = null;
+        renderSavedPaths();
+        syncPathPreview3D(status);
+        P.say(`Cleared 3D preview for path ${p.name}.`, "ok");
+        return;
+      }
+      try {
+        const reply = await getJson(`/api/path?name=${encodeURIComponent(p.name)}`);
+        if (!reply.ok) {
+          P.say(reply.message || `Couldn't load path ${p.name}.`, "bad");
+          P.refuse(key);
+          return;
+        }
+        draftPath = null;
+        previewedPath = {
+          name: p.name,
+          points: (reply.metrics && reply.metrics.tcp_points_m) || [],
+          live: false,
+          clear: !(reply.metrics && reply.metrics.collision_preview && reply.metrics.collision_preview.clear === false),
+        };
+        renderSavedPaths();
+        syncPathPreview3D(status);
+        P.say(`Previewing recorded path ${p.name} (${p.knot_count} knots, ${fix(p.tcp_length_mm, 1)} mm) in 3D view.`, "ok");
+      } catch (e) {
+        P.say(`Couldn't preview ${p.name}: ${e.message}`, "bad");
+        P.refuse(key);
+      }
+    });
+    if (isPreviewing) prevKey.classList.add("preview-on");
+    acts.append(
+      prevKey,
+      miniKey("Add to Program", `Add follow_path for ${p.name} to program`, async (key) => {
+        if (!program) return;
+        await loadProgram(program.name);
+        if (await insertStep({
+          type: "follow_path", kind: "follow_path", path: p.name,
+          speed_scale: 1.0, max_tcp_mm_s: 120.0, blend_mm: 8.0, approach: true,
+        })) {
+          P.say(`Added follow_path (${p.name}) to ${program.name}.`, "ok");
+        } else {
+          P.refuse(key);
+        }
+      }, !intoOk),
+      miniKey("\u00d7", `Delete path ${p.name}`, (key) => twice(key, async () => {
+        const reply = await send("/api/paths/delete", {name: p.name}, key);
+        if (reply && reply.paths) {
+          savedPaths = reply.paths;
+          savedPathsCount = savedPaths.length;
+          if (previewedPath && previewedPath.name === p.name) previewedPath = null;
+          renderSavedPaths();
+          syncPathPreview3D(status);
+          if (program) renderSteps();
+          else renderComposer();
+        }
+      })),
+    );
+    return li;
+  }));
+}
+
+$("pathRecToggle").addEventListener("click", async (event) => {
+  const key = event.currentTarget;
+  const rec = status && status.pathRecorder;
+  if (rec && rec.recording) {
+    const reply = await send("/api/paths/record/stop", {simplify_tol_mm: num("pathTolMm") || 1.5}, key);
+    if (!reply) return;
+    draftPath = reply.draft;
+    previewedPath = null;
+    if (!$("pathName").value.trim()) {
+      let candidate = "path1";
+      while (savedPaths.some((p) => p.name === candidate)) candidate = nextName(candidate);
+      $("pathName").value = candidate;
+    }
+    renderPathRecorder(status);
+    syncPathPreview3D(status);
+  } else {
+    draftPath = null;
+    previewedPath = null;
+    const reply = await send("/api/paths/record/start", {frame: $("recordFrame").value || "base"}, key);
+    if (reply && status) {
+      status = {...status, pathRecorder: reply.recorder};
+      renderPathRecorder(status);
+      syncPathPreview3D(status);
+    }
+  }
+});
+
+$("pathTolMm").addEventListener("change", async () => {
+  const rec = status && status.pathRecorder;
+  if (!draftPath && !(rec && rec.hasDraft)) return;
+  const reply = await send("/api/paths/record/preview", {simplify_tol_mm: num("pathTolMm") || 1.5});
+  if (reply && reply.draft) {
+    draftPath = reply.draft;
+    renderPathRecorder(status);
+    syncPathPreview3D(status);
+  }
+});
+
+async function saveRecordedPath(alsoAdd, key) {
+  const name = $("pathName").value.trim();
+  const rec = status && status.pathRecorder;
+  const hasCapturable = Boolean((rec && (rec.recording || rec.hasDraft || rec.hasSamples)) || draftPath);
+  if (!hasCapturable && alsoAdd) {
+    const existing = savedPaths.find((p) => p.name === name) || (previewedPath && savedPaths.find((p) => p.name === previewedPath.name)) || savedPaths[0];
+    if (!existing || !program) {
+      P.say("Record and save a path first.", "bad");
+      P.refuse(key);
+      return;
+    }
+    await loadProgram(program.name);
+    if (await insertStep({
+      type: "follow_path", kind: "follow_path", path: existing.name,
+      speed_scale: 1.0, max_tcp_mm_s: 120.0, blend_mm: 8.0, approach: true,
+    })) {
+      P.say(`Added follow_path (${existing.name}) to ${program.name}.`, "ok");
+    }
+    return;
+  }
+  const reply = await send("/api/paths/save", {name, simplify_tol_mm: num("pathTolMm") || 1.5}, key);
+  if (!reply) return;
+  savedPaths = reply.paths || savedPaths;
+  savedPathsLoaded = true;
+  savedPathsCount = savedPaths.length;
+  draftPath = null;
+  if (reply.recorder && status) status = {...status, pathRecorder: reply.recorder};
+  previewedPath = {
+    name: reply.path.name,
+    points: (reply.metrics && reply.metrics.tcp_points_m) || [],
+    live: false,
+    clear: !(reply.metrics && reply.metrics.collision_preview && reply.metrics.collision_preview.clear === false),
+  };
+  $("pathName").value = nextName(reply.path.name);
+  renderSavedPaths();
+  renderPathRecorder(status);
+  syncPathPreview3D(status);
+  if (alsoAdd && program) {
+    await loadProgram(program.name);
+    if (await insertStep({
+      type: "follow_path", kind: "follow_path", path: reply.path.name,
+      speed_scale: 1.0, max_tcp_mm_s: 120.0, blend_mm: 8.0, approach: true,
+    })) {
+      P.say(`${reply.message} Added follow_path to ${program.name}.`, "ok");
+    }
+  } else if (program) {
+    renderSteps();
+  } else {
+    renderComposer();
+  }
+}
+
+$("pathSaveKey").addEventListener("click", (e) => saveRecordedPath(false, e.currentTarget));
+$("pathSaveAddKey").addEventListener("click", (e) => saveRecordedPath(true, e.currentTarget));
+$("pathDiscardKey").addEventListener("click", async (e) => {
+  const reply = await send("/api/paths/record/discard", {}, e.currentTarget);
+  if (reply) {
+    draftPath = null;
+    renderPathRecorder({...status, pathRecorder: reply.recorder});
+    syncPathPreview3D(status);
+  }
+});
 
 // ---- Cell: tools, frames, targets and zones ----
 function takeCell(reply) {
@@ -1733,6 +2137,10 @@ function onStatus(s) {
     cellAsked = s.cellRevision;
     getJson("/api/cell").then(takeCell).catch(() => { cellAsked = null; });
   }
+  if (s && s.pathsCount !== undefined && s.pathsCount !== savedPathsCount) {
+    savedPathsCount = s.pathsCount;
+    loadSavedPaths();
+  }
   const r = runOf(s);
   const view = P.view();
   if (view && view.setCell && cell && drawnIn !== view) {
@@ -1740,9 +2148,11 @@ function onStatus(s) {
     drawnIn = view;
   }
   if (view && view.setFault) view.setFault(r.state === "faulted" ? r.hit : null);
+  syncPathPreview3D(s);
   if (s && s.run) sayRunChange(r);
   renderRun(s);
   renderTeach(s);
+  renderPathRecorder(s);
   renderCalls(s);
   markCurrent();
   refreshEvents(s);
@@ -1750,12 +2160,15 @@ function onStatus(s) {
   // Keys whose state follows the run, the arm's readiness, the brain and the patterns' counters: redraw the lists when
   // any changes.
   const brain = (s && s.brain) || {};
+  const s7 = (s && s.stage7) || {};
   const keys = `${r.state}|${r.program}|${ready(s)}|${Boolean(s && s.live)}|${brain.ok}|${Object.keys(brain.skills || {})}|`
+    + `${Boolean(s7.impedance && s7.impedance.admitted)}|${Boolean(s7.payload && s7.payload.verified)}|`
     + `${JSON.stringify((s && s.counters) || {})}|${JSON.stringify((s && s.held) || {})}`;
   if (keys !== keysShown) {
     keysShown = keys;
     if (program) renderSteps();
     renderCell();
+    renderSavedPaths();
     renderComposer();
   }
 }
@@ -1763,3 +2176,4 @@ function onStatus(s) {
 P.listeners.push(onStatus);
 renderComposer();
 loadPrograms();
+loadSavedPaths();

@@ -282,6 +282,10 @@ export async function createArmView(host, options) {
   // The cell's zones, frames and targets (setCell), drawn in neutral tones.
   const cellGroup = new THREE.Group();
   scene.add(cellGroup);
+  // Recorded freedrive path preview (live capture or saved path ribbon + knots + start/end markers).
+  const pathGroup = new THREE.Group();
+  scene.add(pathGroup);
+  let pathPreviewKey = "";
   const zoneFill = new THREE.MeshBasicMaterial({color: 0xaaa69d, transparent: true, opacity: 0.07, depthWrite: false});
   const zoneEdge = new THREE.LineBasicMaterial({color: 0x8f8b83, transparent: true, opacity: 0.8});
   const frameInk = new THREE.LineBasicMaterial({color: COLOR.ink, depthTest: false, transparent: true});
@@ -1403,6 +1407,109 @@ export async function createArmView(host, options) {
         cellGroup.add(dot);
       }
       if (shown) updateGhost();
+      dirty = true;
+    },
+    // Draw a recorded continuous freedrive path (live capture or saved preview) as a smooth 3D TCP ribbon
+    // with knot dots and start/end markers. Pass null to clear.
+    setPathPreview(preview) {
+      const pts = preview && Array.isArray(preview.points) ? preview.points : [];
+      const key = pts.length >= 2
+        ? `${preview.name || ""}|${Boolean(preview.live)}|${preview.clear !== false}|${pts.length}|`
+          + `${pts[0].join(",")}|${pts[pts.length - 1].join(",")}|${pts[Math.floor(pts.length / 2)].join(",")}`
+        : "";
+      if (key === pathPreviewKey) return;
+      pathPreviewKey = key;
+      for (const child of [...pathGroup.children]) {
+        pathGroup.remove(child);
+        child.traverse((node) => {
+          if (node.geometry) node.geometry.dispose();
+          if (node.material) {
+            if (node.material.map && node.material.map !== dotTexture && node.material.map !== ringTexture) {
+              node.material.map.dispose();
+            }
+            node.material.dispose();
+          }
+        });
+      }
+      if (pts.length < 2) {
+        dirty = true;
+        return;
+      }
+      const vecs = [];
+      for (const p of pts) {
+        if (!Array.isArray(p) || p.length < 3 || p.some((v) => !Number.isFinite(v))) continue;
+        const v = new THREE.Vector3(p[0], p[1], p[2]);
+        if (!vecs.length || v.distanceTo(vecs[vecs.length - 1]) > 1e-4) vecs.push(v);
+      }
+      if (vecs.length < 2) {
+        dirty = true;
+        return;
+      }
+      const blockedPath = preview.clear === false;
+      const ribbonHex = blockedPath ? COLOR.alarm : preview.live ? COLOR.amber : 0x4fd1c5;
+      const coreHex = blockedPath ? 0xffb3aa : preview.live ? 0xffd584 : 0xa6f7ef;
+
+      // Smooth 3D tube ribbon along the TCP polyline
+      const curve = new THREE.CatmullRomCurve3(vecs, false, "centripetal", 0.35);
+      const segs = preview.live
+        ? Math.min(80, Math.max(16, vecs.length * 2))
+        : Math.min(240, Math.max(24, vecs.length * 6));
+      const tubeGeo = new THREE.TubeGeometry(curve, segs, 0.0042, preview.live ? 6 : 10, false);
+      const tubeMat = new THREE.MeshStandardMaterial({
+        color: ribbonHex,
+        emissive: ribbonHex,
+        emissiveIntensity: 0.45,
+        roughness: 0.35,
+        metalness: 0.1,
+        transparent: true,
+        opacity: 0.88,
+      });
+      const tube = new THREE.Mesh(tubeGeo, tubeMat);
+      tube.renderOrder = 7;
+      pathGroup.add(tube);
+
+      // Crisp inner polyline through exact knots
+      const lineGeo = new THREE.BufferGeometry().setFromPoints(vecs);
+      const lineMat = new THREE.LineBasicMaterial({color: coreHex, transparent: true, opacity: 0.95});
+      const line = new THREE.Line(lineGeo, lineMat);
+      line.renderOrder = 8;
+      pathGroup.add(line);
+
+      // Knot beads along interior knots (thinned if dense)
+      const stride = Math.max(1, Math.ceil(vecs.length / 40));
+      const knotMat = new THREE.SpriteMaterial({
+        map: dotTexture, color: coreHex, depthTest: false, depthWrite: false,
+        transparent: true, opacity: 0.9, fog: false, sizeAttenuation: true,
+      });
+      for (let i = stride; i < vecs.length - 1; i += stride) {
+        const bead = new THREE.Sprite(knotMat.clone());
+        bead.scale.set(0.011, 0.011, 1);
+        bead.position.copy(vecs[i]);
+        bead.renderOrder = 10;
+        pathGroup.add(bead);
+      }
+      knotMat.dispose();
+
+      // Start (green) and End (purple/amber) endpoint spheres + subtle labels
+      const endSphereGeo = new THREE.SphereGeometry(0.0085, 16, 12);
+      const startMesh = new THREE.Mesh(endSphereGeo.clone(), new THREE.MeshStandardMaterial({
+        color: 0x46c978, emissive: 0x46c978, emissiveIntensity: 0.55, roughness: 0.3,
+      }));
+      startMesh.position.copy(vecs[0]);
+      startMesh.renderOrder = 10;
+      const endColor = blockedPath ? COLOR.alarm : 0xc084fc;
+      const endMesh = new THREE.Mesh(endSphereGeo, new THREE.MeshStandardMaterial({
+        color: endColor, emissive: endColor, emissiveIntensity: 0.55, roughness: 0.3,
+      }));
+      endMesh.position.copy(vecs[vecs.length - 1]);
+      endMesh.renderOrder = 10;
+      pathGroup.add(startMesh, endMesh);
+
+      const startTag = textSprite("start", "#a6efbf");
+      startTag.position.copy(vecs[0]).add(new THREE.Vector3(0, 0, 0.026));
+      const endTag = textSprite(preview.live ? "rec" : "end", blockedPath ? "#ff8073" : "#e2c4ff");
+      endTag.position.copy(vecs[vecs.length - 1]).add(new THREE.Vector3(0, 0, 0.026));
+      pathGroup.add(startTag, endTag);
       dirty = true;
     },
     // Where a program's step would have collided (the server's hit: pose, closest points, obstacle index), drawn
