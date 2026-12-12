@@ -1185,15 +1185,19 @@ function renderTeach(s) {
   setText($("freedriveModeMeta"), metaParts.join(" · ") || "TCP port 502");
 
   const sensDisabled = Boolean(live && s.teachSensitivity === 0);
+  const payloadLocked = Boolean(live && s.stage7 && s.stage7.payload && s.stage7.payload.torqueModeLocked);
+  const impActive = Boolean(live && s.stage7 && s.stage7.impedance && s.stage7.impedance.active);
   $("teachSensWarn").hidden = !sensDisabled;
   $("teachSensEnableKey").disabled = !live || !s.enabled || Boolean(s.err || s.stopAlarm) || RUN_BUSY.includes(r.state);
 
   freedriveKey.classList.toggle("on", on);
   setText($("freedriveLabel"), on ? "Freedrive on" : "Hold for freedrive");
-  freedriveKey.disabled = !(on || (!sensDisabled && ready(s) && !RUN_BUSY.includes(r.state)));
+  freedriveKey.disabled = !(on || (!sensDisabled && !payloadLocked && !impActive && ready(s) && !RUN_BUSY.includes(r.state)));
   const locked = !live ? "Locked: no status" : RUN_BUSY.includes(r.state) ? "Locked: a program is under way"
     : s.stopAlarm ? "Locked: use the E-stop" : s.err ? "Locked: clear the fault first"
-    : !s.enabled ? "Locked: motors off" : sensDisabled ? "Locked: TEACH_SENS is 0% (disabled)"
+    : !s.enabled ? "Locked: motors off" : impActive ? "Locked: Cartesian impedance active"
+    : payloadLocked ? "Locked: unverified payload (0x45)"
+    : sensDisabled ? "Locked: TEACH_SENS is 0% (disabled)"
     : "Locked: wait for the arm to stop";
   setText($("freedriveSub"), on ? "Press to leave (mode 0)" : freedriveKey.disabled ? locked : "Hold for 0.7 s");
 
