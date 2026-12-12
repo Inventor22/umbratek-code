@@ -1401,11 +1401,11 @@ class Panel:
         else:
             t_ref = t_start
         dx, dy, dz, drx, dry_r, drz = step.get("delta_task_mm_rad") or [0.0] * 6
-        t_delta = kin.pose_to_matrix({
-            "xyz": [dx, dy, dz],
-            "rpy": [math.degrees(drx), math.degrees(dry_r), math.degrees(drz)],
-        })
-        t_goal = kin.mul(t_ref, t_delta)
+        r_delta = kin.rpy_matrix(math.degrees(drx), math.degrees(dry_r), math.degrees(drz))
+        r_ref = kin.rotation_part(t_ref)
+        r_goal = [[sum(r_delta[i][k] * r_ref[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+        p_ref_mm = kin.position(t_ref)
+        t_goal = kin.transform(r_goal, [p_ref_mm[0] + dx, p_ref_mm[1] + dy, p_ref_mm[2] + dz])
         dist_mm, turn_deg = kin.pose_distance(t_start, t_goal)
         label = f"compliant {step['preset']}"
         if dist_mm > 0.01 or turn_deg > 0.01:
@@ -1556,6 +1556,8 @@ class Panel:
             model=self.model, tool_matrix=tool_mat, collision_model=cmodel,
             revision=body.get("revision"),
         )
+        if body.get("knots") is None:
+            self.path_recorder.discard()
         msg = (f"Path {doc['name']} saved ({metrics['knot_count']} knots from {doc['raw_samples']} samples, "
                f"{metrics['tcp_length_mm']:.1f} mm).")
         if body.get("program"):

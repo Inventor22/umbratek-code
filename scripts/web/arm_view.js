@@ -1451,8 +1451,10 @@ export async function createArmView(host, options) {
 
       // Smooth 3D tube ribbon along the TCP polyline
       const curve = new THREE.CatmullRomCurve3(vecs, false, "centripetal", 0.35);
-      const segs = Math.min(240, Math.max(24, vecs.length * 6));
-      const tubeGeo = new THREE.TubeGeometry(curve, segs, 0.0042, 10, false);
+      const segs = preview.live
+        ? Math.min(80, Math.max(16, vecs.length * 2))
+        : Math.min(240, Math.max(24, vecs.length * 6));
+      const tubeGeo = new THREE.TubeGeometry(curve, segs, 0.0042, preview.live ? 6 : 10, false);
       const tubeMat = new THREE.MeshStandardMaterial({
         color: ribbonHex,
         emissive: ribbonHex,
@@ -1503,7 +1505,7 @@ export async function createArmView(host, options) {
       endMesh.renderOrder = 10;
       pathGroup.add(startMesh, endMesh);
 
-      const startTag = textSprite(preview.name ? `${preview.name} · start` : "path start", "#a6efbf");
+      const startTag = textSprite("start", "#a6efbf");
       startTag.position.copy(vecs[0]).add(new THREE.Vector3(0, 0, 0.026));
       const endTag = textSprite(preview.live ? "rec" : "end", blockedPath ? "#ff8073" : "#e2c4ff");
       endTag.position.copy(vecs[vecs.length - 1]).add(new THREE.Vector3(0, 0, 0.026));

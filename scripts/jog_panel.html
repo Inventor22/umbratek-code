@@ -1074,6 +1074,11 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   .path-pill[data-state="warn"] { background: #2a1f0b; border-color: #8a6420; color: var(--amber); }
   .path-pill[data-state="warn"] .led { background: var(--amber); }
 
+  .key.path-rec {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
   .key.path-rec.recording {
     background: linear-gradient(#4c1e18, #2b100d);
     border-color: var(--alarm);
@@ -1724,9 +1729,9 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
         <button class="key latch mode-key" type="button" data-value="pen_leaf_spring" aria-pressed="false">Leaf-Spring Pen</button>
         <button class="key latch mode-key" type="button" data-value="chess_placement" aria-pressed="false">Chess Placement</button>
       </div>
-      <label data-for="compliant"><span class="legend">Δ [X,Y,Z]</span><input class="field" id="stepCompDx" type="number" min="-100" max="100" step="1" value="0" aria-label="Task delta X (mm)"><input class="field" id="stepCompDy" type="number" min="-100" max="100" step="1" value="0" aria-label="Task delta Y (mm)"><input class="field" id="stepCompDz" type="number" min="-100" max="100" step="1" value="-10" aria-label="Task delta Z (mm)"><span class="cue">mm</span></label>
-      <label data-for="compliant"><span class="legend">F_ff Z</span><input class="field" id="stepCompFffZ" type="number" min="-15" max="15" step="0.5" value="-6.0" aria-label="Feedforward force Z (N)"><span class="cue">N</span></label>
-      <label data-for="compliant"><span class="legend">K_z</span><input class="field" id="stepCompKz" type="number" min="0" max="2000" step="10" value="400" aria-label="Z stiffness (N/m)"><span class="cue">N/m</span></label>
+      <label data-for="compliant"><span class="legend no-caps">Δ [X, Y, Z]</span><input class="field" id="stepCompDx" type="number" min="-100" max="100" step="1" value="0" aria-label="Task delta X (mm)"><input class="field" id="stepCompDy" type="number" min="-100" max="100" step="1" value="0" aria-label="Task delta Y (mm)"><input class="field" id="stepCompDz" type="number" min="-100" max="100" step="1" value="-10" aria-label="Task delta Z (mm)"><span class="cue">mm</span></label>
+      <label data-for="compliant"><span class="legend no-caps">F_ff Z</span><input class="field" id="stepCompFffZ" type="number" min="-15" max="15" step="0.5" value="-6.0" aria-label="Feedforward force Z (N)"><span class="cue">N</span></label>
+      <label data-for="compliant"><span class="legend no-caps">K_z</span><input class="field" id="stepCompKz" type="number" min="0" max="2000" step="10" value="400" aria-label="Z stiffness (N/m)"><span class="cue">N/m</span></label>
       <label data-for="compliant"><span class="legend">Max Time</span><input class="field" id="stepCompTime" type="number" min="0.2" max="120" step="0.5" value="10" aria-label="Maximum compliant step time (s)"><span class="cue">s</span></label>
       <label data-for="compliant"><span class="legend">Done</span><select class="field" id="stepCompCond" aria-label="Compliant success condition">
         <option value="contact_settle">Contact settle</option>

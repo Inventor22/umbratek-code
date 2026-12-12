@@ -1627,6 +1627,7 @@ async function saveRecordedPath(alsoAdd, key) {
   savedPathsLoaded = true;
   savedPathsCount = savedPaths.length;
   draftPath = null;
+  if (reply.recorder && status) status = {...status, pathRecorder: reply.recorder};
   previewedPath = {
     name: reply.path.name,
     points: (reply.metrics && reply.metrics.tcp_points_m) || [],
