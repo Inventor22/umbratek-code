@@ -46,7 +46,7 @@ TGPIO_REG_BUS_CURR = 0x2B
 TGPIO_REG_ERROR = 0x2F
 TGPIO_REG_RESET_ERR = 0x0C
 
-POLL_INTERVAL_S = 0.40
+POLL_INTERVAL_S = 0.80
 ABSENT_RETRY_S = 3.0
 
 GRASP_LABELS = {0: "open", 1: "moving", 2: "grasped", 3: "closed_empty"}
@@ -229,36 +229,44 @@ class ToolIoController:
 
     # ---- Non-stalling background & forced polling -------------------------------------------------------------
 
+    def _call_locked(self, fn, *args, force: bool = False):
+        """Acquire sdk_lock for a SINGLE fast SDK call so background polling never holds the lock across RPCs."""
+        acquired = self.sdk_lock.acquire(blocking=True, timeout=1.5) if force \
+            else self.sdk_lock.acquire(timeout=0.01)
+        if not acquired:
+            return False, None
+        try:
+            return True, fn(*args)
+        except Exception:
+            return True, None
+        finally:
+            self.sdk_lock.release()
+
     def poll(self, *, force: bool = False) -> dict:
-        """Refresh line-2 telemetry without blocking motion or stalling status when devices are absent."""
+        """Refresh line-2 telemetry without blocking motion, the watchdog, or status when devices are absent."""
         now = time.monotonic()
         if not force and now - self._last_poll < POLL_INTERVAL_S:
             return self.snapshot()
-        acquired = self.sdk_lock.acquire(blocking=force, timeout=1.5 if force else -1) if force \
-            else self.sdk_lock.acquire(timeout=0.02)
-        if not acquired:
-            return self.snapshot()
-        try:
-            now = time.monotonic()
-            self._last_poll = now
-            self._poll_tgpio_locked(now, force=force)
-            rail_on = self._tgpio["rail24v"] if self._tgpio["connected"] else True
-            self._poll_flxie2_locked(now, force=force, rail_on=rail_on)
-            self._poll_flxiv_locked(now, force=force, rail_on=rail_on)
-            with self._state_lock:
-                self._updated_at = time.monotonic()
-        finally:
-            self.sdk_lock.release()
+        self._last_poll = now
+        self._poll_tgpio(now, force=force)
+        rail_on = self._tgpio["rail24v"] if self._tgpio["connected"] else True
+        self._poll_flxie2(now, force=force, rail_on=rail_on)
+        self._poll_flxiv(now, force=force, rail_on=rail_on)
+        with self._state_lock:
+            self._updated_at = time.monotonic()
         return self.snapshot()
 
-    def _poll_tgpio_locked(self, now: float, *, force: bool):
+    def _poll_tgpio(self, now: float, *, force: bool):
         if not force and now < self._retry_after["tgpio"]:
             return
-        try:
-            ret_i, ins = self.arm.get_tgpio_in()
-            ret_o, outs = self.arm.get_tgpio_out()
-        except Exception:
-            ret_i, ins, ret_o, outs = -1, None, -1, None
+        got_i, res_i = self._call_locked(self.arm.get_tgpio_in, force=force)
+        if not got_i:
+            return
+        got_o, res_o = self._call_locked(self.arm.get_tgpio_out, force=force)
+        if not got_o:
+            return
+        ret_i, ins = res_i if isinstance(res_i, tuple) and len(res_i) == 2 else (-1, None)
+        ret_o, outs = res_o if isinstance(res_o, tuple) and len(res_o) == 2 else (-1, None)
         if not (_ok_ret(ret_i) and isinstance(ins, list) and len(ins) >= 3
                 and _ok_ret(ret_o) and isinstance(outs, list) and len(outs) >= 2):
             self._retry_after["tgpio"] = now + ABSENT_RETRY_S
@@ -274,13 +282,13 @@ class ToolIoController:
         rail_24v = bool(fun_ctrl & 0x0001)
         bus_volt = analogs[0] if len(analogs) >= 1 else (24.0 if rail_24v else 0.0)
         bus_curr = analogs[1] if len(analogs) >= 2 else 0.0
-        err_code = 0
-        try:
-            r_err, e_val = self.arm.get_utrc_int8_now(TGPIO_LINE, TGPIO_ID, TGPIO_REG_ERROR)
-            if _ok_ret(r_err) and isinstance(e_val, int):
-                err_code = int(e_val) & 0xFF
-        except Exception:
-            pass
+        err_code = self._tgpio["errorCode"]
+        if force or not self._tgpio["connected"]:
+            got_e, res_e = self._call_locked(
+                self.arm.get_utrc_int8_now, TGPIO_LINE, TGPIO_ID, TGPIO_REG_ERROR, force=force
+            )
+            if got_e and isinstance(res_e, tuple) and len(res_e) == 2 and _ok_ret(res_e[0]) and isinstance(res_e[1], int):
+                err_code = int(res_e[1]) & 0xFF
         self._retry_after["tgpio"] = 0.0
         with self._state_lock:
             self._tgpio.update({
@@ -298,7 +306,7 @@ class ToolIoController:
                 "errorCode": err_code,
             })
 
-    def _poll_flxie2_locked(self, now: float, *, force: bool, rail_on: bool):
+    def _poll_flxie2(self, now: float, *, force: bool, rail_on: bool):
         if not rail_on:
             with self._state_lock:
                 self._flxie2["connected"] = False
@@ -313,10 +321,10 @@ class ToolIoController:
             return
         if not force and now < self._retry_after["flxie2"]:
             return
-        try:
-            ret_s, sen = self.flxie2_api.get_senser()
-        except Exception:
-            ret_s, sen = -1, None
+        got_s, res_s = self._call_locked(self.flxie2_api.get_senser, force=force)
+        if not got_s:
+            return
+        ret_s, sen = res_s if isinstance(res_s, tuple) and len(res_s) == 2 else (-1, None)
         if not (_ok_ret(ret_s) and isinstance(sen, list) and len(sen) >= 4):
             self._retry_after["flxie2"] = now + ABSENT_RETRY_S
             with self._state_lock:
@@ -327,38 +335,43 @@ class ToolIoController:
         pos_cur = float(sen[1])
         curr_act = float(sen[2])
         force_n = float(sen[3])
-        # Read secondary control registers (cheap in-process/LAN UTRC reads).
+        was_connected = self._flxie2["connected"]
         enabled = self._flxie2["enabled"]
         mode = self._flxie2["motionMode"]
         pos_tgt = self._flxie2["posTargetMm"]
         curr_lim = self._flxie2["currLimitA"]
         vel_lim = self._flxie2["velLimitMmS"]
         err_code = self._flxie2["errorCode"]
-        bus_volt = 24.0
-        try:
-            r, v = self.flxie2_api.get_motion_enable()
-            if _ok_ret(r):
-                enabled = bool(v)
-            r, v = self.flxie2_api.get_motion_mode()
-            if _ok_ret(r):
-                mode = int(v)
-            r, v = self.flxie2_api.get_pos_target()
-            if _ok_ret(r):
-                pos_tgt = float(v)
-            r, v = self.flxie2_api.get_curr_limit()
-            if _ok_ret(r):
-                curr_lim = float(v)
-            r, v = self.flxie2_api.get_vel_limit_max()
-            if _ok_ret(r):
-                vel_lim = float(v)
-            r, v = self.flxie2_api.get_error_code()
-            if _ok_ret(r):
-                err_code = int(v) & 0xFF
-            r, v = self.flxie2_api.get_bus_volt()
-            if _ok_ret(r):
-                bus_volt = float(v)
-        except Exception:
-            pass
+        bus_volt = self._flxie2["busVolt"] or self._tgpio["busVolt"] or 24.0
+        # Read secondary control registers only on initial discovery or explicit force=True.
+        if force or not was_connected:
+            for fn, attr in (
+                (self.flxie2_api.get_motion_enable, "enabled"),
+                (self.flxie2_api.get_motion_mode, "mode"),
+                (self.flxie2_api.get_pos_target, "pos_tgt"),
+                (self.flxie2_api.get_curr_limit, "curr_lim"),
+                (self.flxie2_api.get_vel_limit_max, "vel_lim"),
+                (self.flxie2_api.get_error_code, "err_code"),
+                (self.flxie2_api.get_bus_volt, "bus_volt"),
+            ):
+                got, res = self._call_locked(fn, force=force)
+                if not got or not (isinstance(res, tuple) and len(res) == 2 and _ok_ret(res[0])):
+                    continue
+                val = res[1]
+                if attr == "enabled":
+                    enabled = bool(val)
+                elif attr == "mode":
+                    mode = int(val)
+                elif attr == "pos_tgt":
+                    pos_tgt = float(val)
+                elif attr == "curr_lim":
+                    curr_lim = float(val)
+                elif attr == "vel_lim":
+                    vel_lim = float(val)
+                elif attr == "err_code":
+                    err_code = int(val) & 0xFF
+                elif attr == "bus_volt":
+                    bus_volt = float(val)
         self._retry_after["flxie2"] = 0.0
         with self._state_lock:
             self._flxie2.update({
@@ -379,7 +392,7 @@ class ToolIoController:
                 "busVolt": round(bus_volt, 2),
             })
 
-    def _poll_flxiv_locked(self, now: float, *, force: bool, rail_on: bool):
+    def _poll_flxiv(self, now: float, *, force: bool, rail_on: bool):
         if not rail_on:
             with self._state_lock:
                 self._flxiv["connected"] = False
@@ -394,10 +407,10 @@ class ToolIoController:
             return
         if not force and now < self._retry_after["flxiv"]:
             return
-        try:
-            ret_s, sen = self.flxiv_api.get_senser()
-        except Exception:
-            ret_s, sen = -1, None
+        got_s, res_s = self._call_locked(self.flxiv_api.get_senser, force=force)
+        if not got_s:
+            return
+        ret_s, sen = res_s if isinstance(res_s, tuple) and len(res_s) == 2 else (-1, None)
         if not (_ok_ret(ret_s) and isinstance(sen, list) and len(sen) >= 4):
             self._retry_after["flxiv"] = now + ABSENT_RETRY_S
             with self._state_lock:
@@ -407,21 +420,26 @@ class ToolIoController:
         suc_state = int(round(float(sen[0])))
         kpa = float(sen[1])
         vac_pct = float(sen[2])
+        was_connected = self._flxiv["connected"]
         enabled = self._flxiv["enabled"]
         mode = self._flxiv["motionMode"]
         err_code = self._flxiv["errorCode"]
-        try:
-            r, v = self.flxiv_api.get_motion_enable()
-            if _ok_ret(r):
-                enabled = bool(v)
-            r, v = self.flxiv_api.get_motion_mode()
-            if _ok_ret(r):
-                mode = int(v)
-            r, v = self.flxiv_api.get_error_code()
-            if _ok_ret(r):
-                err_code = int(v) & 0xFF
-        except Exception:
-            pass
+        if force or not was_connected:
+            for fn, attr in (
+                (self.flxiv_api.get_motion_enable, "enabled"),
+                (self.flxiv_api.get_motion_mode, "mode"),
+                (self.flxiv_api.get_error_code, "err_code"),
+            ):
+                got, res = self._call_locked(fn, force=force)
+                if not got or not (isinstance(res, tuple) and len(res) == 2 and _ok_ret(res[0])):
+                    continue
+                val = res[1]
+                if attr == "enabled":
+                    enabled = bool(val)
+                elif attr == "mode":
+                    mode = int(val)
+                elif attr == "err_code":
+                    err_code = int(val) & 0xFF
         self._retry_after["flxiv"] = 0.0
         with self._state_lock:
             self._flxiv.update({
@@ -437,6 +455,66 @@ class ToolIoController:
                 "vacuumHold": suc_state == 2,
                 "errorCode": err_code,
             })
+
+    # ---- Validation helpers (called before safety gating so bad inputs always return HTTP 400) ----------------
+
+    @staticmethod
+    def validate_flxie2(body):
+        if not isinstance(body, dict):
+            raise ToolIoValidationError("FlxiE2 command must be a JSON object.")
+        action = str(body.get("action") or "move").lower()
+        if action == "preset":
+            ToolIoController.validate_preset(body)
+            return
+        valid_actions = ("open", "close", "grasp", "move", "unlock", "lock", "disable", "reset_error")
+        if action not in valid_actions:
+            raise ToolIoValidationError(f"Unsupported FlxiE2 action: {action!r} (use {', '.join(valid_actions)}).")
+        if "timeout_s" in body and body["timeout_s"] is not None:
+            _num(body["timeout_s"], "timeout_s", 0.2, 30.0)
+        if action not in ("reset_error", "unlock", "lock", "disable"):
+            mode = body.get("mode", 1)
+            if isinstance(mode, bool) or not isinstance(mode, int) or mode not in (1, 3):
+                raise ToolIoValidationError(f"Unsupported FlxiE2 motion mode: {mode!r} (use 1=position or 3=current).")
+            if "width_mm" in body and body["width_mm"] is not None:
+                _num(body["width_mm"], "width_mm", 0.0, 100.0)
+            if "force_a" in body and body["force_a"] is not None:
+                _num(body["force_a"], "force_a", 0.1, 2.5)
+            if "speed_mm_s" in body and body["speed_mm_s"] is not None:
+                _num(body["speed_mm_s"], "speed_mm_s", 10.0, 300.0)
+            if "tau_target_a" in body and body["tau_target_a"] is not None:
+                _num(body["tau_target_a"], "tau_target_a", -2.5, 2.5)
+
+    @staticmethod
+    def validate_preset(body):
+        if not isinstance(body, dict):
+            raise ToolIoValidationError("FlxiE2 preset command must be a JSON object.")
+        preset_id = body.get("preset")
+        if not isinstance(preset_id, str) or preset_id not in FLXIE2_PRESETS:
+            raise ToolIoValidationError(
+                f"Unsupported FlxiE2 preset: {preset_id!r} (use {', '.join(FLXIE2_PRESETS)})."
+            )
+        if "timeout_s" in body and body["timeout_s"] is not None:
+            _num(body["timeout_s"], "timeout_s", 0.2, 30.0)
+
+    @staticmethod
+    def validate_flxiv(body):
+        if not isinstance(body, dict):
+            raise ToolIoValidationError("FlxiV command must be a JSON object.")
+        action = str(body.get("action") or "release").lower()
+        valid_actions = ("suction", "grasp", "on", "release", "open", "off", "disable", "reset_error")
+        if action not in valid_actions:
+            raise ToolIoValidationError(f"Unsupported FlxiV action: {action!r} (use suction, grasp, release, reset_error).")
+        if "timeout_s" in body and body["timeout_s"] is not None:
+            _num(body["timeout_s"], "timeout_s", 0.2, 30.0)
+
+    @staticmethod
+    def validate_tgpio(body):
+        if not isinstance(body, dict):
+            raise ToolIoValidationError("TGPIO command must be a JSON object.")
+        if body.get("pin") is not None:
+            _pin(body["pin"], "TGPIO pin")
+        if not any(body.get(k) is not None for k in ("rail_24v", "pin", "digit_out", "reset_error")):
+            raise ToolIoValidationError("Specify rail_24v, pin/value, digit_out, or reset_error for TGPIO.")
 
     # ---- Safety classification helpers (used by jog_server.py for fail-closed gating) -------------------------
 

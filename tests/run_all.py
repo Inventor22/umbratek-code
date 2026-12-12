@@ -64,6 +64,8 @@ SUITES = {
                "test", ["stage7_panel_tests.py"], None, 180),
     "phase8a": ("Phase 8A continuous freedrive path recording, follow_path safety/replay, Stage 7 compliant steps, Retry/Fallback recovery, and Chromium E2E",
                 "test", ["phase8a_tests.py"], None, 240),
+    "phase8b": ("Phase 8B J6 Tool-I/O (TGPIO RS-485 / 24 V) & Motorized Gripper Stack (FlxiE2, FlxiV), API fail-closed safety, runner grip/tool_io recovery, Chromium E2E, and real C++ Stage 7 AuxIoManager parity",
+                "test", ["phase8b_tool_io_tests.py"], None, 300),
     "js": ("the panel's IK, and its collision check against the server's (Node)", "test", ["js_tests.py"], None, 600),
     "collide": ("collision geometry against dense sampling (NumPy)", "oracle", ["collide_tests.py"], None, 300),
     "oracle": ("kinematics, poses and profiles against Pinocchio and SciPy", "oracle", ["oracle_tests.py"], None, 600),

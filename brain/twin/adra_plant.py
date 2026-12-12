@@ -80,12 +80,24 @@ Q_HOME_DEFAULT_RAD = tuple(
 
 # ---- Pure-Python UTRC / ADRA framing & CRC-16/Modbus --------------------------------------------------------------
 
+def _build_crc16_table():
+    tbl = []
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            c = (c >> 1) ^ (0xA001 if (c & 1) else 0)
+        tbl.append(c)
+    return tuple(tbl)
+
+
+_CRC16_TABLE = _build_crc16_table()
+
+
 def crc16_modbus(data: bytes) -> int:
     crc = 0xFFFF
+    tbl = _CRC16_TABLE
     for b in data:
-        crc ^= b
-        for _ in range(8):
-            crc = (crc >> 1) ^ (0xA001 if (crc & 1) else 0)
+        crc = (crc >> 8) ^ tbl[(crc ^ b) & 0xFF]
     return crc
 
 

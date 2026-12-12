@@ -371,6 +371,7 @@ class Panel:
         self._wake = threading.Event()  # wakes the watchdog when the hold is let go
         threading.Thread(target=self._read_reports, daemon=True).start()
         threading.Thread(target=self._watch, daemon=True).start()
+        threading.Thread(target=self._watch_tool_io, daemon=True).start()
         if self.brain is not None:
             threading.Thread(target=self._watch_brain, daemon=True).start()
 
@@ -914,6 +915,7 @@ class Panel:
         return {"ok": True, "tool_io": snap, "message": self._say(f"Active tool set to {snap['activeTool']}.")}
 
     def tool_io_flxie2(self, body, *, from_runner=False, sleep_fn=time.sleep):
+        tool_io_mod.ToolIoController.validate_flxie2(body)
         safe = tool_io_mod.ToolIoController.is_flxie2_safe_action(body)
         if not safe:
             self._check_tool_io_energize_safe("FlxiE2 energization", from_runner=from_runner)
@@ -923,6 +925,7 @@ class Panel:
         return {"ok": True, "tool_io": snap, "message": self._say(msg)}
 
     def tool_io_flxiv(self, body, *, from_runner=False, sleep_fn=time.sleep):
+        tool_io_mod.ToolIoController.validate_flxiv(body)
         safe = tool_io_mod.ToolIoController.is_flxiv_safe_action(body)
         if not safe:
             self._check_tool_io_energize_safe("FlxiV suction", from_runner=from_runner)
@@ -932,6 +935,7 @@ class Panel:
         return {"ok": True, "tool_io": snap, "message": self._say(msg)}
 
     def tool_io_tgpio(self, body, *, from_runner=False):
+        tool_io_mod.ToolIoController.validate_tgpio(body)
         safe = tool_io_mod.ToolIoController.is_tgpio_safe_action(body)
         if not safe:
             self._check_tool_io_energize_safe("TGPIO output/24 V rail energization", from_runner=from_runner)
@@ -941,6 +945,7 @@ class Panel:
         return {"ok": True, "tool_io": snap, "message": self._say(msg)}
 
     def tool_io_preset(self, body, *, from_runner=False, sleep_fn=time.sleep):
+        tool_io_mod.ToolIoController.validate_preset(body)
         preset_id = body.get("preset")
         if preset_id != "open":
             self._check_tool_io_energize_safe(f"FlxiE2 preset {preset_id!r}", from_runner=from_runner)
@@ -2607,6 +2612,19 @@ class Panel:
 
     # ---- watchdog --------------------------------------------------------------
 
+    def _watch_tool_io(self):
+        """Low-priority daemon polling J6 line-2 Tool-I/O telemetry only when idle (never delays _watch watchdog)."""
+        while not self.closing:
+            time.sleep(0.25)
+            frame = self.frame
+            if (frame is None or self.sent_at or self.runner.busy or self.grip_lock.locked()
+                    or frame["status"] in (1, 3) or frame["err"] or time.monotonic() - self.frame_at > FRESH_S):
+                continue
+            try:
+                self.tool_io.poll(force=False)
+            except Exception:
+                pass
+
     def _watch(self):
         while not self.closing:
             self._wake.wait(0.1)
@@ -2623,7 +2641,6 @@ class Panel:
             if frame is not None and not sent_at and not self.runner.moving:
                 self._probe_torque_mode()
                 self._poll_stage7()
-                self.tool_io.poll(force=False)
             if frame is None or not sent_at or self.runner.moving:
                 continue  # nothing of the page's under way (a program's moves have their own supervision)
             now = time.monotonic()
