@@ -80,6 +80,10 @@ SUITES = {
     "twin": ("the twin (brain/twin): its model from the repo's sources, obstacles, cameras, its coupling to the "
              "simulator, both captures replayed; and every HTTP server here binding without a reverse DNS lookup",
              "brain", ["twin_tests.py"], None, 900),
+    "phase8c": ("Phase 8C closed-loop real C++ Stage 7 + s8c-real-arm-v1 MuJoCo Contact Lab: ADRA PTY protocol, "
+                "Payload ID, Peg-in-Hole, Pen 20 mm Z mis-teach, Chess placement, obstacle guard + Phase 8A recovery, "
+                "and live Jog Panel round-trip",
+                "brain", ["phase8c_contact_lab_tests.py"], None, 600),
     "tending": ("grippers and grasp checks, patterns and their counters, interlocks, Retry and Fallback, safe home, "
                 "calling the owner and touch-up, against the simulator and the stub brain", "test",
                 ["tending_tests.py"], None, 900),

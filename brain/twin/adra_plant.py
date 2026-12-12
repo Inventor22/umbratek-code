@@ -457,13 +457,21 @@ class MujocoAdraPlant:
         self._cog_sin = np.asarray(p.cogging_10x_sin_nm, dtype=float) * float(p.cogging_scale)
 
         # Cascaded Position-P / Velocity-PI internal ADRA position servo parameters.
+        # Keep dimensionless inner-loop gain (kv_mult * dt_sub <= 0.48) so every substep size
+        # (1.25 ms or 2.5 ms) stays strictly overdamped with three real negative poles and zero ringing.
         j_eff = np.asarray(_SERVO_J_EFF, dtype=float)
+        if self.dt_sub > 0.0018 and pos_servo_kv_mult == 360.0 and pos_servo_kvi_mult == 11000.0:
+            pos_servo_kp = 55.0
+            pos_servo_kv_mult = 190.0
+            pos_servo_kvi_mult = 4200.0
         self.servo_k_pos = float(pos_servo_kp)
         self.servo_k_vel = float(pos_servo_kv_mult) * j_eff
         self.servo_k_vi = float(pos_servo_kvi_mult) * j_eff
         self._max_vel_int = self.torque_limits / self.servo_k_vi
         self._vel_int = np.zeros(AXES, dtype=float)
         self._prev_pos_target_rad = self.init_q.copy()
+        self._last_grav_q = None
+        self._last_grav_applied = np.zeros(AXES, dtype=float)
         # Warm up MuJoCo scratch dynamics before PTY traffic starts so tick 0 has zero startup jitter.
         self.twin.gravity_torque(self.init_q)
 
@@ -664,11 +672,14 @@ class MujocoAdraPlant:
             self.sim_time_s += self.step_dt
             return
 
-        # Precompute per-tick gravity residual once (q moves < 0.002 rad in 2.5 ms; saves 50% mj_forward work).
+        # Precompute per-tick gravity residual (cached while |dq| < 2e-4 rad so 400 Hz ticks stay < 0.2 ms).
         q_now = d.qpos[twin.qadr].copy()
         if twin.physics.use_explicit_inertials:
-            g_bias_s, g_comp_s = twin._static_mujoco_gravity(q_now)
-            grav_applied = -twin._gravity_residual(q_now, g_bias_s - g_comp_s)
+            if self._last_grav_q is None or float(np.max(np.abs(q_now - self._last_grav_q))) >= 2e-4:
+                g_bias_s, g_comp_s = twin._static_mujoco_gravity(q_now)
+                self._last_grav_applied = -twin._gravity_residual(q_now, g_bias_s - g_comp_s)
+                self._last_grav_q = q_now
+            grav_applied = self._last_grav_applied
         else:
             grav_applied = np.zeros(AXES, dtype=float)
 

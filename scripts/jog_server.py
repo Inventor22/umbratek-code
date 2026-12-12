@@ -379,18 +379,27 @@ class Panel:
         except Exception:
             return None
         ok = ret in arm.OK_CODES and isinstance(value, (int, float)) and math.isfinite(value) and value > 0
-        return value * scale if ok else None
+        if not ok:
+            return None
+        # If the controller's float32 wire value rounded strictly above a clean decimal limit (e.g. 1.2 -> 1.20000005),
+        # step down 1 float32 ULP so round-tripped commands stay <= the controller's double ceiling while exact limits
+        # (e.g. 3000.0 mm/s^2) stay bit-exact.
+        clean = round(float(value), 5)
+        if value > clean and value - clean <= max(1e-6, abs(value) * 1e-6):
+            bits = struct.unpack(">I", struct.pack(">f", float(value)))[0]
+            if bits > 1:
+                value = struct.unpack(">f", struct.pack(">I", bits - 1))[0]
+        return value * scale
 
     def _joint_acc(self, speed):
         """Acceleration (deg/s^2) for a joint move at `speed` deg/s."""
         acc = max(JOINT_ACC_MIN_DEG_S2, speed / RAMP_S)
-        # Apply a 0.01% backoff on controller-reported float32 limits so float32 round-trip never exceeds double cap.
-        return min(acc, self.joint_acc_max * 0.9999) if self.joint_acc_max else acc
+        return min(acc, self.joint_acc_max) if self.joint_acc_max else acc
 
     def _tool_acc(self, speed):
         """Acceleration (mm/s^2) for a tool move at `speed` mm/s."""
         acc = max(TOOL_ACC_MIN_MM_S2, speed / RAMP_S)
-        return min(acc, self.tool_acc_max * 0.9999) if self.tool_acc_max else acc
+        return min(acc, self.tool_acc_max) if self.tool_acc_max else acc
 
     def _read_teach_sens(self):
         try:
@@ -1198,9 +1207,7 @@ class Panel:
     def planner(self, passable=()):
         if self.model is None:
             raise arm.ArmError("The arm model didn't load, so planned moves are off.")
-        j_max = self.joint_acc_max * 0.9999 if self.joint_acc_max else None
-        t_max = self.tool_acc_max * 0.9999 if self.tool_acc_max else None
-        return plannermod.Planner(self.cell_model(passable), j_max, t_max,
+        return plannermod.Planner(self.cell_model(passable), self.joint_acc_max, self.tool_acc_max,
                                   reduced=self.cell.tool_matrix() if self.reduced_speed else None)
 
     def payload(self):

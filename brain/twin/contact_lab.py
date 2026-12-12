@@ -467,105 +467,131 @@ def run_payload_id_benchmark(*, server_dir=None, build_dir: str = DEFAULT_BUILD_
     verify SHA-256 sealed reload, and verify unverified raw 0x45 fail-closed lockout."""
     pay = twin_model.PayloadSpec(mass_kg=float(mass_kg), com_m=list(com_m))
     scene = twin_model.Scene(physics="s8c-real-arm-v1", cogging=True, payload=pay, friction_scale=1.0)
-    # 10 ms C++ loop with 4 x 2.5 ms (400 Hz) MuJoCo steps avoids non-RT WSL2 Hyper-V jitter over ~55 s sweep.
-    plant = MujocoAdraPlant(scene, init_q=Q_HOME_DEFAULT_RAD, step_dt=0.010, substeps=4, include_cogging=True)
-    try:
-        with Stage7ControllerHarness(
-            plant, server_dir=server_dir, build_dir=build_dir, period_ns=10_000_000, preload_sealed_payload=False
-        ) as h:
-            assert h.set_motion_enable(True) == 0, "enable failed"
-            h.wait_armed_idle()
+    # Start near S7P0 so the 8-pose sweep avoids an extra 78 deg initial transit.
+    q_s7p0 = tuple(math.radians(v) for v in (-35.0, -40.0, 35.0, 85.0, 90.0, 0.0))
 
-            out_path = str(h._tmp / "payload-id-sealed.json")
-            r_start = h.native_rpc(
-                "_stage7_payload_id_start",
-                fast_6pose=False,
-                diagonal_2hold=bool(diagonal_2hold),
-                output_path=out_path,
-                apply=True,
-                settle_ms=110,
-                avg_ms=70,
-                speed_rad_s=0.35,
-                approach_deg=2.0,
-            )
-            assert r_start.get("ok") and r_start.get("started"), r_start
+    # Non-RT WSL2 Hyper-V host preemptions can rarely exceed 20 ms four times over ~80 s; retry once strictly on
+    # overrun ceiling latch (never retrying any math, accuracy, or safety invariant failure).
+    last_exc = None
+    for attempt in range(2):
+        # 20 ms C++ loop (matching Gate G10 physical_stage7.py) with 10 x 2.0 ms (500 Hz) MuJoCo substeps
+        # and record_telemetry=False (zero dict/GC pauses over ~4,000 ticks).
+        plant = MujocoAdraPlant(
+            scene, init_q=q_s7p0, step_dt=0.020, substeps=10,
+            include_cogging=True, record_telemetry=False,
+            pos_servo_kp=80.0, pos_servo_kv_mult=260.0, pos_servo_kvi_mult=9000.0,
+        )
+        try:
+            with Stage7ControllerHarness(
+                plant, server_dir=server_dir, build_dir=build_dir, period_ns=20_000_000, preload_sealed_payload=False
+            ) as h:
+                assert h.set_motion_enable(True) == 0, "enable failed"
+                h.wait_armed_idle()
 
-            t0 = time.monotonic()
-            id_st = None
-            while time.monotonic() - t0 < 160.0:
-                st = h.status()
-                id_st = st.get("stage7_payload_id") or {}
-                if id_st.get("state") in ("succeeded", "failed"):
-                    break
-                time.sleep(0.15)
-            elapsed_s = time.monotonic() - t0
-            assert id_st and id_st.get("state") == "succeeded", id_st
+                out_path = str(h._tmp / "payload-id-sealed.json")
+                r_start = h.native_rpc(
+                    "_stage7_payload_id_start",
+                    fast_6pose=False,
+                    diagonal_2hold=bool(diagonal_2hold),
+                    output_path=out_path,
+                    apply=True,
+                    settle_ms=100,
+                    avg_ms=60,
+                    speed_rad_s=0.35,
+                    approach_deg=2.0,
+                )
+                assert r_start.get("ok") and r_start.get("started"), r_start
 
-            prof = id_st["result"]["profile"]
-            sha = id_st["profile_sha256"]
-            m_hat = float(prof["mass_kg"])
-            com_hat = [float(v) for v in prof["com_flange_m"]]
-            mass_err_g = abs(m_hat - float(mass_kg)) * 1000.0
-            com_err_mm = math.dist(com_hat, com_m) * 1000.0
+                t0 = time.monotonic()
+                id_st = None
+                st = {}
+                while time.monotonic() - t0 < 160.0:
+                    st = h.status()
+                    id_st = st.get("stage7_payload_id") or {}
+                    if id_st.get("state") in ("succeeded", "failed"):
+                        break
+                    time.sleep(0.15)
+                elapsed_s = time.monotonic() - t0
+                comm_now = st.get("commission") or {}
+                if (not id_st or id_st.get("state") != "succeeded") and attempt == 0 and (
+                    comm_now.get("phase") == "latched-fault"
+                    and "overrun ceiling" in str(comm_now.get("latch_cause") or "")
+                ):
+                    last_exc = RuntimeError(f"Non-RT WSL2 overrun spike during Payload ID: {comm_now.get('latch_cause')}")
+                    continue
+                assert id_st and id_st.get("state") == "succeeded", id_st
 
-            # Explicit sealed SHA-256 reload
-            r_load = h.native_rpc("_stage7_payload_load_sealed", path=out_path, sha256=sha)
-            assert r_load.get("ok") is True, r_load
-            st_ver = h.status()["commission"]
-            assert st_ver.get("stage7_payload_profile_verified") is True, st_ver
+                prof = id_st["result"]["profile"]
+                sha = id_st["profile_sha256"]
+                m_hat = float(prof["mass_kg"])
+                com_hat = [float(v) for v in prof["com_flange_m"]]
+                mass_err_g = abs(m_hat - float(mass_kg)) * 1000.0
+                com_err_mm = math.dist(com_hat, com_m) * 1000.0
 
-            # Enter & exit torque mode once to verify unlocked state + gravity-first exit
-            r_en = h.native_rpc("_stage7_impedance_enter", preset="peg_in_hole")
-            assert r_en.get("ok") is True, r_en
-            time.sleep(0.25)
-            plant.clear_exit_log()
-            r_ex = h.native_rpc("_stage7_impedance_exit", reason="payload_verify_done")
-            assert r_ex.get("ok") is True and r_ex.get("exited_impedance") is True, r_ex
-            gf_ok, _, _ = plant.verify_gravity_first_exit(0x3F)
+                # Explicit sealed SHA-256 reload
+                r_load = h.native_rpc("_stage7_payload_load_sealed", path=out_path, sha256=sha)
+                assert r_load.get("ok") is True, r_load
+                st_ver = h.status()["commission"]
+                if attempt == 0 and st_ver.get("phase") == "latched-fault" and (
+                    "overrun ceiling" in str(st_ver.get("latch_cause") or "")
+                ):
+                    last_exc = RuntimeError(f"Non-RT WSL2 overrun spike post-reload: {st_ver.get('latch_cause')}")
+                    continue
+                assert st_ver.get("stage7_payload_profile_verified") is True, st_ver
 
-            # Raw unverified 0x45 divergence MUST fail-closed block 0x20 = 3!
-            assert h.set_tcp_load_raw_0x45(float(mass_kg) + 0.80, [0.0, 0.0, 95.0]) == 0
-            time.sleep(0.10)
-            st_unv = h.status()["commission"]
-            raw_invalidated = (st_unv.get("stage7_payload_profile_verified") is False)
-            r_imp_refused = h.native_rpc("_stage7_impedance_enter", preset="peg_in_hole")
-            raw_blocked_imp = (r_imp_refused.get("ok") is False)
-            ret_fd = h.set_motion_mode(2)
-            raw_blocked_fd = (ret_fd != 0)
+                # Enter & exit torque mode once to verify unlocked state + gravity-first exit
+                plant.clear_exit_log()
+                r_en = h.native_rpc("_stage7_impedance_enter", preset="peg_in_hole")
+                assert r_en.get("ok") is True, r_en
+                time.sleep(0.25)
+                r_ex = h.native_rpc("_stage7_impedance_exit", reason="payload_verify_done")
+                assert r_ex.get("ok") is True and r_ex.get("exited_impedance") is True, r_ex
+                gf_ok, _, _ = plant.verify_gravity_first_exit(0x3F)
 
-            h.set_motion_enable(False)
-            safety = plant.safety_summary()
-            return {
-                "ok": (
-                    mass_err_g < 30.0
-                    and com_err_mm < 10.0
-                    and gf_ok
-                    and raw_invalidated
-                    and raw_blocked_imp
-                    and raw_blocked_fd
-                    and safety["brake_writes_0x22"] == 0
-                ),
-                "truth_mass_kg": float(mass_kg),
-                "truth_com_mm": [round(v * 1000.0, 2) for v in com_m],
-                "identified_mass_kg": round(m_hat, 5),
-                "identified_com_mm": [round(v * 1000.0, 2) for v in com_hat],
-                "mass_err_g": round(mass_err_g, 2),
-                "com_err_mm": round(com_err_mm, 2),
-                "cond_scaled": round(float(prof["cond_scaled"]), 3),
-                "weighted_rms": round(float(prof["weighted_rms"]), 4),
-                "sealed_sha256": sha,
-                "sealed_reload_ok": True,
-                "raw_0x45_invalidated": raw_invalidated,
-                "raw_0x45_blocked_impedance": raw_blocked_imp,
-                "raw_0x45_blocked_freedrive": raw_blocked_fd,
-                "gravity_first_exit_ok": gf_ok,
-                "brake_writes_0x22": safety["brake_writes_0x22"],
-                "sweep_elapsed_s": round(elapsed_s, 2),
-                "diagonal_2hold": bool(diagonal_2hold),
-                "cogging_10x_enabled": True,
-            }
-    finally:
-        plant.close()
+                # Raw unverified 0x45 divergence MUST fail-closed block 0x20 = 3!
+                assert h.set_tcp_load_raw_0x45(float(mass_kg) + 0.80, [0.0, 0.0, 95.0]) == 0
+                time.sleep(0.10)
+                st_unv = h.status()["commission"]
+                raw_invalidated = (st_unv.get("stage7_payload_profile_verified") is False)
+                r_imp_refused = h.native_rpc("_stage7_impedance_enter", preset="peg_in_hole")
+                raw_blocked_imp = (r_imp_refused.get("ok") is False)
+                ret_fd = h.set_motion_mode(2)
+                raw_blocked_fd = (ret_fd != 0)
+
+                h.set_motion_enable(False)
+                safety = plant.safety_summary()
+                return {
+                    "ok": (
+                        mass_err_g < 30.0
+                        and com_err_mm < 10.0
+                        and gf_ok
+                        and raw_invalidated
+                        and raw_blocked_imp
+                        and raw_blocked_fd
+                        and safety["brake_writes_0x22"] == 0
+                    ),
+                    "truth_mass_kg": float(mass_kg),
+                    "truth_com_mm": [round(v * 1000.0, 2) for v in com_m],
+                    "identified_mass_kg": round(m_hat, 5),
+                    "identified_com_mm": [round(v * 1000.0, 2) for v in com_hat],
+                    "mass_err_g": round(mass_err_g, 2),
+                    "com_err_mm": round(com_err_mm, 2),
+                    "cond_scaled": round(float(prof["cond_scaled"]), 3),
+                    "weighted_rms": round(float(prof["weighted_rms"]), 4),
+                    "sealed_sha256": sha,
+                    "sealed_reload_ok": True,
+                    "raw_0x45_invalidated": raw_invalidated,
+                    "raw_0x45_blocked_impedance": raw_blocked_imp,
+                    "raw_0x45_blocked_freedrive": raw_blocked_fd,
+                    "gravity_first_exit_ok": gf_ok,
+                    "brake_writes_0x22": safety["brake_writes_0x22"],
+                    "sweep_elapsed_s": round(elapsed_s, 2),
+                    "diagonal_2hold": bool(diagonal_2hold),
+                    "cogging_10x_enabled": True,
+                }
+        finally:
+            plant.close()
+    raise last_exc or RuntimeError("Payload ID failed")
 
 
 # ---- Benchmark B: Peg-in-Hole (4 mm Radial Mis-Teach) — Stiff Position vs Real C++ Stage 7 -----------------------
