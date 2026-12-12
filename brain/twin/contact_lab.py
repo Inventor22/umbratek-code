@@ -167,7 +167,7 @@ def build_pen_leaf_spring_scene(*, pad_z_top_mm: float = 260.0, friction_scale: 
         twin_model.Obstacle(
             "writing_pad", "box", [220.0, 280.0, 40.0],
             {"xyz": [px, py + 45.0, pad_z_top_mm - 20.0], "rpy": [0.0, 0.0, 0.0]},
-            rgba=[0.95, 0.94, 0.89, 1.0], friction=[0.10, 0.003, 0.0001],
+            rgba=[0.86, 0.85, 0.80, 1.0], friction=[0.10, 0.003, 0.0001],
         ),
         twin_model.Obstacle(
             "pad_rail_left", "box", [16.0, 280.0, 44.0],
@@ -179,11 +179,11 @@ def build_pen_leaf_spring_scene(*, pad_z_top_mm: float = 260.0, friction_scale: 
             {"xyz": [px + 118.0, py + 45.0, pad_z_top_mm - 20.0], "rpy": [0.0, 0.0, 0.0]},
             rgba=[0.24, 0.28, 0.34, 1.0],
         ),
-        # Visual reference strip showing the 100 mm trace line on the pad surface
+        # Visual reference ruler strip offset beside the nib path showing the 100 mm trace span
         twin_model.Obstacle(
-            "trace_guide", "box", [4.0, 110.0, 0.8],
-            {"xyz": [px, py + 50.0, pad_z_top_mm - 0.5], "rpy": [0.0, 0.0, 0.0]},
-            rgba=[0.15, 0.52, 0.85, 1.0],
+            "trace_guide", "box", [5.0, 104.0, 1.0],
+            {"xyz": [px + 18.0, py + 50.0, pad_z_top_mm + 0.5], "rpy": [0.0, 0.0, 0.0]},
+            rgba=[0.14, 0.54, 0.88, 1.0],
         ),
     ]
 

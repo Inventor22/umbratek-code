@@ -114,6 +114,8 @@ def main(argv=None):
     parser.add_argument("--quad-4hold", action="store_true", help="Use full 4-hold quad sweep for Payload ID")
     parser.add_argument("--render-dir", default=None, help="Directory for MuJoCo RGB contact renders")
     parser.add_argument("--out-json", default=None, help="Write benchmark JSON results and traces to this path")
+    parser.add_argument("--make-visuals", default=None,
+                        help="Compose phase8c-contact-scenes.png and phase8c-telemetry-plots.png from --out-json & --render-dir into this directory")
     parser.add_argument("--serve", action="store_true", help="Serve live C++ Stage 7 + MuJoCo plant for jog_server.py")
     parser.add_argument("--scene", choices=("peg_in_hole", "pen_leaf_spring", "chess_placement"), default="peg_in_hole")
     parser.add_argument("--host", default="127.0.0.145")
@@ -138,8 +140,16 @@ def main(argv=None):
         serve_live(args)
         return 0
 
+    if args.make_visuals and not args.benchmark:
+        if not args.out_json or not args.render_dir:
+            parser.error("--make-visuals without --benchmark requires --out-json and --render-dir.")
+        from brain.twin import contact_plots
+        out = contact_plots.generate_visuals_from_json(args.out_json, args.render_dir, args.make_visuals)
+        print(json.dumps(out, indent=2))
+        return 0
+
     if not args.benchmark:
-        parser.error("Specify --export-scenes, --benchmark <name>, or --serve.")
+        parser.error("Specify --export-scenes, --benchmark <name>, --make-visuals, or --serve.")
 
     kw = dict(server_dir=args.server_dir, build_dir=args.build_dir)
     if args.benchmark == "all":
