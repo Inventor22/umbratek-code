@@ -1350,8 +1350,12 @@ class Stage7ControllerHarness:
         return st
 
     def set_motion_mode(self, mode: int) -> int:
-        st, _ = self.utrc_request(1, 0x20, bytes([int(mode)]))
-        return st
+        st, data = self.utrc_request(1, 0x20, bytes([int(mode)]))
+        if st != 0:
+            return -4
+        if len(data) != 0:
+            return -5
+        return 0
 
     def set_motion_status(self, status: int) -> int:
         st, _ = self.utrc_request(1, 0x25, bytes([int(status)]))
@@ -1370,15 +1374,15 @@ class Stage7ControllerHarness:
         return st
 
     def move_line_mm_rad(self, pose6, speed_mm_s: float = 40.0, acc_mm_s2: float = 120.0) -> int:
-        """UTRC 0x32 MOVET_LINE: 6 pose floats (mm, rad) + speed + acc + t=0."""
+        """UTRC 0x30 MOVET_LINE: 6 pose floats (mm, rad) + speed + acc + t=0."""
         payload = struct.pack(">9f", *[float(v) for v in pose6], float(speed_mm_s), float(acc_mm_s2), 0.0)
-        st, _ = self.utrc_request(1, 0x32, payload)
+        st, _ = self.utrc_request(1, 0x30, payload)
         return st
 
     def move_joint_rad(self, q_rad, speed_rad_s: float = 0.4, acc_rad_s2: float = 1.2) -> int:
-        """UTRC 0x30 MOVEJ_JOINT: 6 joint floats (rad) + speed + acc + t=0."""
+        """UTRC 0x38 MOVEJ_P2P: 6 joint floats (rad) + speed + acc + t=0."""
         payload = struct.pack(">9f", *[float(v) for v in q_rad], float(speed_rad_s), float(acc_rad_s2), 0.0)
-        st, _ = self.utrc_request(1, 0x30, payload)
+        st, _ = self.utrc_request(1, 0x38, payload)
         return st
 
     def status(self) -> dict:

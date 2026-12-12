@@ -384,12 +384,13 @@ class Panel:
     def _joint_acc(self, speed):
         """Acceleration (deg/s^2) for a joint move at `speed` deg/s."""
         acc = max(JOINT_ACC_MIN_DEG_S2, speed / RAMP_S)
-        return min(acc, self.joint_acc_max) if self.joint_acc_max else acc
+        # Apply a 0.01% backoff on controller-reported float32 limits so float32 round-trip never exceeds double cap.
+        return min(acc, self.joint_acc_max * 0.9999) if self.joint_acc_max else acc
 
     def _tool_acc(self, speed):
         """Acceleration (mm/s^2) for a tool move at `speed` mm/s."""
         acc = max(TOOL_ACC_MIN_MM_S2, speed / RAMP_S)
-        return min(acc, self.tool_acc_max) if self.tool_acc_max else acc
+        return min(acc, self.tool_acc_max * 0.9999) if self.tool_acc_max else acc
 
     def _read_teach_sens(self):
         try:
@@ -1197,7 +1198,9 @@ class Panel:
     def planner(self, passable=()):
         if self.model is None:
             raise arm.ArmError("The arm model didn't load, so planned moves are off.")
-        return plannermod.Planner(self.cell_model(passable), self.joint_acc_max, self.tool_acc_max,
+        j_max = self.joint_acc_max * 0.9999 if self.joint_acc_max else None
+        t_max = self.tool_acc_max * 0.9999 if self.tool_acc_max else None
+        return plannermod.Planner(self.cell_model(passable), j_max, t_max,
                                   reduced=self.cell.tool_matrix() if self.reduced_speed else None)
 
     def payload(self):

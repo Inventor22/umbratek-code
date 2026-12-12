@@ -1,0 +1,896 @@
+{
+ "about": "Phase 8C MuJoCo Contact Lab: gentle compliant placement onto a free MuJoCo rigid-body chess piece on a checkered board with calibrated s8c-real-arm-v1 physics.",
+ "cell": null,
+ "obstacles": [
+  {
+   "name": "bench",
+   "shape": "box",
+   "size": [
+    560.0,
+    660.0,
+    28.0
+   ],
+   "pose": {
+    "xyz": [
+     680.62,
+     -140.5,
+     186.0
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.48,
+    0.46,
+    0.44,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.45,
+    0.01,
+    0.001
+   ]
+  },
+  {
+   "name": "chess_board",
+   "shape": "box",
+   "size": [
+    260.0,
+    260.0,
+    14.0
+   ],
+   "pose": {
+    "xyz": [
+     680.62,
+     -140.5,
+     207.0
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.28,
+    0.19,
+    0.12,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_0_0",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     608.62,
+     -212.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.91,
+    0.86,
+    0.74,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_0_1",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     608.62,
+     -164.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.24,
+    0.16,
+    0.1,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_0_2",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     608.62,
+     -116.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.91,
+    0.86,
+    0.74,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_0_3",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     608.62,
+     -68.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.24,
+    0.16,
+    0.1,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_1_0",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     656.62,
+     -212.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.24,
+    0.16,
+    0.1,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_1_1",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     656.62,
+     -164.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.91,
+    0.86,
+    0.74,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_1_2",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     656.62,
+     -116.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.24,
+    0.16,
+    0.1,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_1_3",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     656.62,
+     -68.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.91,
+    0.86,
+    0.74,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_2_0",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     704.62,
+     -212.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.91,
+    0.86,
+    0.74,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_2_1",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     704.62,
+     -164.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.24,
+    0.16,
+    0.1,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_2_2",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     704.62,
+     -116.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.91,
+    0.86,
+    0.74,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_2_3",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     704.62,
+     -68.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.24,
+    0.16,
+    0.1,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_3_0",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     752.62,
+     -212.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.24,
+    0.16,
+    0.1,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_3_1",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     752.62,
+     -164.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.91,
+    0.86,
+    0.74,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_3_2",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     752.62,
+     -116.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.24,
+    0.16,
+    0.1,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "tile_3_3",
+   "shape": "box",
+   "size": [
+    47.0,
+    47.0,
+    1.2
+   ],
+   "pose": {
+    "xyz": [
+     752.62,
+     -68.5,
+     214.6
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.91,
+    0.86,
+    0.74,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  },
+  {
+   "name": "chess_piece",
+   "shape": "cylinder",
+   "size": [
+    14.0,
+    62.0
+   ],
+   "pose": {
+    "xyz": [
+     684.12,
+     -140.5,
+     246.2
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": false,
+   "mass": 0.075,
+   "rgba": [
+    0.94,
+    0.88,
+    0.7,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.55,
+    0.015,
+    0.002
+   ]
+  }
+ ],
+ "cameras": [
+  {
+   "name": "contact_cam",
+   "width": 800,
+   "height": 600,
+   "fx": 920.0,
+   "fy": 920.0,
+   "cx": 399.5,
+   "cy": 299.5,
+   "mount": "base",
+   "pose": {
+    "eye": [
+     950.0,
+     -395.0,
+     385.0
+    ],
+    "target": [
+     680.62,
+     -140.5,
+     245.0
+    ],
+    "up": [
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "near": 0.1,
+   "far": 6.0
+  },
+  {
+   "name": "overview",
+   "width": 800,
+   "height": 600,
+   "fx": 720.0,
+   "fy": 720.0,
+   "cx": 399.5,
+   "cy": 299.5,
+   "mount": "base",
+   "pose": {
+    "eye": [
+     1340.0,
+     -660.0,
+     620.0
+    ],
+    "target": [
+     520.0,
+     -140.0,
+     260.0
+    ],
+    "up": [
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "near": 0.1,
+   "far": 6.0
+  }
+ ],
+ "physics": "s8c-real-arm-v1",
+ "cogging": true,
+ "payload": {
+  "mass_kg": 0.95,
+  "com_m": [
+   0.0,
+   0.0,
+   0.075
+  ],
+  "diaginertia": null
+ },
+ "flange_geoms": [
+  {
+   "name": "gripper_body",
+   "shape": "box",
+   "size": [
+    64.0,
+    42.0,
+    62.0
+   ],
+   "pose": {
+    "xyz": [
+     0.0,
+     0.0,
+     31.0
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "rgba": [
+    0.22,
+    0.24,
+    0.28,
+    1.0
+   ],
+   "contact": false,
+   "friction": null,
+   "solref": null,
+   "solimp": null
+  },
+  {
+   "name": "finger_left",
+   "shape": "box",
+   "size": [
+    10.0,
+    8.0,
+    34.0
+   ],
+   "pose": {
+    "xyz": [
+     -24.0,
+     0.0,
+     72.0
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "rgba": [
+    0.56,
+    0.6,
+    0.66,
+    1.0
+   ],
+   "contact": false,
+   "friction": null,
+   "solref": null,
+   "solimp": null
+  },
+  {
+   "name": "finger_right",
+   "shape": "box",
+   "size": [
+    10.0,
+    8.0,
+    34.0
+   ],
+   "pose": {
+    "xyz": [
+     24.0,
+     0.0,
+     72.0
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "rgba": [
+    0.56,
+    0.6,
+    0.66,
+    1.0
+   ],
+   "contact": false,
+   "friction": null,
+   "solref": null,
+   "solimp": null
+  },
+  {
+   "name": "placement_pad",
+   "shape": "cylinder",
+   "size": [
+    16.0,
+    14.0
+   ],
+   "pose": {
+    "xyz": [
+     0.0,
+     0.0,
+     77.0
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "rgba": [
+    0.16,
+    0.64,
+    0.58,
+    1.0
+   ],
+   "contact": true,
+   "friction": [
+    0.45,
+    0.01,
+    0.001
+   ],
+   "solref": null,
+   "solimp": null
+  }
+ ],
+ "tcp_mm": [
+  0.0,
+  0.0,
+  84.0
+ ],
+ "timestep": 0.00125,
+ "friction_scale": 0.65
+}

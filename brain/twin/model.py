@@ -671,6 +671,7 @@ def build(scene=None):
             range=fmt([float(fs.range_mm[0]) / 1000.0, float(fs.range_mm[1]) / 1000.0]),
             stiffness=fmt([fs.stiffness_n_m]), damping=fmt([fs.damping_n_s_m]),
             springref=fmt([springref]), limited="true",
+            solreflimit="0.002 1", solimplimit="0.95 0.99 0.0005",
         )
         for fg in fs.geoms:
             _emit_flange_geom(sbody, fg, prefix=f"slide_{fs.name}")

@@ -1,0 +1,398 @@
+{
+ "about": "Phase 8C MuJoCo Contact Lab: 20 mm Z surface mis-teach survival tracing a 100 mm line with a real 1-DOF 230 N/m MuJoCo prismatic leaf-spring pen holder (15 mm hard stop) on s8c-real-arm-v1.",
+ "cell": null,
+ "obstacles": [
+  {
+   "name": "bench",
+   "shape": "box",
+   "size": [
+    560.0,
+    660.0,
+    28.0
+   ],
+   "pose": {
+    "xyz": [
+     655.19,
+     -95.5,
+     206.0
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.5,
+    0.48,
+    0.45,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.35,
+    0.01,
+    0.001
+   ]
+  },
+  {
+   "name": "writing_pad",
+   "shape": "box",
+   "size": [
+    220.0,
+    280.0,
+    40.0
+   ],
+   "pose": {
+    "xyz": [
+     655.19,
+     -95.5,
+     240.0
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.95,
+    0.94,
+    0.89,
+    1.0
+   ],
+   "mesh": null,
+   "friction": [
+    0.1,
+    0.003,
+    0.0001
+   ]
+  },
+  {
+   "name": "pad_rail_left",
+   "shape": "box",
+   "size": [
+    16.0,
+    280.0,
+    44.0
+   ],
+   "pose": {
+    "xyz": [
+     537.19,
+     -95.5,
+     240.0
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.24,
+    0.28,
+    0.34,
+    1.0
+   ],
+   "mesh": null
+  },
+  {
+   "name": "pad_rail_right",
+   "shape": "box",
+   "size": [
+    16.0,
+    280.0,
+    44.0
+   ],
+   "pose": {
+    "xyz": [
+     773.19,
+     -95.5,
+     240.0
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.24,
+    0.28,
+    0.34,
+    1.0
+   ],
+   "mesh": null
+  },
+  {
+   "name": "trace_guide",
+   "shape": "box",
+   "size": [
+    4.0,
+    110.0,
+    0.8
+   ],
+   "pose": {
+    "xyz": [
+     655.19,
+     -90.5,
+     259.5
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "frame": "base",
+   "fixed": true,
+   "mass": 0.5,
+   "rgba": [
+    0.15,
+    0.52,
+    0.85,
+    1.0
+   ],
+   "mesh": null
+  }
+ ],
+ "cameras": [
+  {
+   "name": "contact_cam",
+   "width": 800,
+   "height": 600,
+   "fx": 900.0,
+   "fy": 900.0,
+   "cx": 399.5,
+   "cy": 299.5,
+   "mount": "base",
+   "pose": {
+    "eye": [
+     950.0,
+     -340.0,
+     395.0
+    ],
+    "target": [
+     655.19,
+     -95.5,
+     275.0
+    ],
+    "up": [
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "near": 0.1,
+   "far": 6.0
+  },
+  {
+   "name": "overview",
+   "width": 800,
+   "height": 600,
+   "fx": 720.0,
+   "fy": 720.0,
+   "cx": 399.5,
+   "cy": 299.5,
+   "mount": "base",
+   "pose": {
+    "eye": [
+     1360.0,
+     -640.0,
+     640.0
+    ],
+    "target": [
+     520.0,
+     -90.0,
+     290.0
+    ],
+    "up": [
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "near": 0.1,
+   "far": 6.0
+  }
+ ],
+ "physics": "s8c-real-arm-v1",
+ "cogging": true,
+ "payload": {
+  "mass_kg": 0.21,
+  "com_m": [
+   0.0,
+   -0.0009,
+   0.025
+  ],
+  "diaginertia": null
+ },
+ "flange_geoms": [
+  {
+   "name": "qc_base",
+   "shape": "cylinder",
+   "size": [
+    30.0,
+    22.0
+   ],
+   "pose": {
+    "xyz": [
+     0.0,
+     0.0,
+     11.0
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "rgba": [
+    0.2,
+    0.22,
+    0.26,
+    1.0
+   ],
+   "contact": false,
+   "friction": null,
+   "solref": null,
+   "solimp": null
+  },
+  {
+   "name": "leaf_housing",
+   "shape": "cylinder",
+   "size": [
+    15.0,
+    96.0
+   ],
+   "pose": {
+    "xyz": [
+     0.0,
+     0.0,
+     70.0
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "rgba": [
+    0.28,
+    0.36,
+    0.48,
+    1.0
+   ],
+   "contact": false,
+   "friction": null,
+   "solref": null,
+   "solimp": null
+  }
+ ],
+ "flange_slide": {
+  "name": "pen_slide",
+  "axis": [
+   0.0,
+   0.0,
+   -1.0
+  ],
+  "range_mm": [
+   0.0,
+   15.0
+  ],
+  "stiffness_n_m": 230.0,
+  "damping_n_s_m": 14.0,
+  "preload_n": 1.0,
+  "mass_kg": 0.008,
+  "com_m": [
+   0.0,
+   0.0,
+   0.145
+  ],
+  "geoms": [
+   {
+    "name": "pen_barrel",
+    "shape": "cylinder",
+    "size": [
+     7.0,
+     62.0
+    ],
+    "pose": {
+     "xyz": [
+      0.0,
+      0.0,
+      148.0
+     ],
+     "rpy": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    "rgba": [
+     0.1,
+     0.72,
+     0.66,
+     1.0
+    ],
+    "contact": false,
+    "friction": null,
+    "solref": null,
+    "solimp": null
+   },
+   {
+    "name": "pen_nib",
+    "shape": "capsule",
+    "size": [
+     5.0,
+     16.0
+    ],
+    "pose": {
+     "xyz": [
+      0.0,
+      0.0,
+      176.0
+     ],
+     "rpy": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    "rgba": [
+     0.12,
+     0.16,
+     0.24,
+     1.0
+    ],
+    "contact": true,
+    "friction": [
+     0.1,
+     0.003,
+     0.0001
+    ],
+    "solref": null,
+    "solimp": null
+   }
+  ]
+ },
+ "tcp_mm": [
+  0.0,
+  0.0,
+  189.0
+ ],
+ "timestep": 0.00125,
+ "friction_scale": 0.65
+}
