@@ -1043,7 +1043,7 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   }
 
   /* ---- Stage 7: Payload ID, Sealed Profiles, Cartesian Impedance & Virtual Energy Tank ---- */
-  .stage7 { grid-area: stage7; grid-template-rows: none; }
+  .stage7 { grid-area: stage7; grid-template-rows: none; gap: 8px; padding: 10px 12px; }
   .stage7-bank { justify-content: space-between; }
   .stage7-pill {
     display: inline-flex;
@@ -1080,8 +1080,8 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   }
   .stage7-block {
     display: grid;
-    gap: 10px;
-    padding-top: 10px;
+    gap: 7px;
+    padding-top: 8px;
     border-top: 1px solid var(--seam);
   }
   .stage7-block-head {
@@ -1093,13 +1093,13 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   }
   .stage7-telemetry {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: minmax(92px, 0.72fr) minmax(195px, 1.48fr) minmax(115px, 0.92fr) minmax(136px, 1.08fr);
     gap: 8px;
   }
   .stage7-tile {
     display: grid;
     gap: 2px;
-    padding: 7px 10px;
+    padding: 6px 9px;
     background: var(--well);
     border: 1px solid var(--seam);
     border-radius: 4px;
@@ -1108,7 +1108,7 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   }
   .stage7-tile .legend { font-size: 10px; }
   .stage7-tile-val {
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 650;
     color: var(--ink);
     white-space: nowrap;
@@ -1118,6 +1118,7 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   .stage7-tile-val.mono { font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace; font-size: 12px; }
   .stage7-tile-val.verified { color: #a6efbf; }
   .stage7-tile-val.locked { color: var(--alarm); }
+  .no-caps { text-transform: none; letter-spacing: 0.03em; }
 
   .stage7-sealed-row {
     display: grid;
@@ -1171,9 +1172,9 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   .stage7-progress[data-done="1"] .stage7-progress-fill { background: var(--green); }
   .stage7-id-result {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: minmax(140px, 1.15fr) minmax(175px, 1.35fr) minmax(90px, 0.75fr) minmax(95px, 0.85fr);
     gap: 8px;
-    padding: 7px 10px;
+    padding: 6px 10px;
     background: #14261c;
     border: 1px solid #3c7d55;
     border-radius: 4px;
@@ -1181,6 +1182,7 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   }
   .stage7-id-result .kv { display: grid; gap: 1px; min-width: 0; }
   .stage7-id-result .kv span { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: #a9d8b8; }
+  .stage7-id-result .kv span.no-caps { text-transform: none; letter-spacing: 0.03em; font-weight: 600; }
   .stage7-id-result .kv strong { font-size: 13px; color: #e2f8e9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   .stage7-presets {
@@ -1192,8 +1194,8 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
     display: grid;
     align-content: start;
     justify-items: start;
-    gap: 4px;
-    padding: 9px 10px;
+    gap: 3px;
+    padding: 7px 9px;
     text-align: left;
     background: #1b1d20;
     border: 1px solid var(--seam);
@@ -1247,8 +1249,8 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
   /* Ferraguti-Secchi Virtual Energy Tank Gauge */
   .stage7-tank-card {
     display: grid;
-    gap: 7px;
-    padding: 9px 11px;
+    gap: 5px;
+    padding: 7px 10px;
     background: #1b1d20;
     border: 1px solid var(--seam);
     border-radius: 4px;
@@ -1780,7 +1782,7 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
       </div>
 
       <div class="stage7-id-result" id="stageSevenIdResult" hidden>
-        <div class="kv"><span>m̂ ± σ_m</span><strong id="stageSevenIdMass">—</strong></div>
+        <div class="kv"><span class="no-caps">MASS m̂ ± σ_m</span><strong id="stageSevenIdMass">—</strong></div>
         <div class="kv"><span>CoM [X, Y, Z]</span><strong id="stageSevenIdCom">—</strong></div>
         <div class="kv"><span>cond_scaled</span><strong id="stageSevenIdCond">—</strong></div>
         <div class="kv"><span>weighted RMS</span><strong id="stageSevenIdRms">—</strong></div>
@@ -1851,7 +1853,7 @@ FORM: Candidate 6 of 7, mixing-console channel strips; staging: tension-commit (
           <span id="stageSevenMarkMax">2.00 J</span>
         </div>
         <div class="stage7-alpha-row">
-          <span class="legend">α_tank scale</span>
+          <span class="legend no-caps">α_tank SCALE</span>
           <div class="stage7-alpha-track" id="stageSevenAlphaTrack" role="meter" aria-label="Virtual tank passivity alpha scale" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
             <span class="stage7-alpha-fill" id="stageSevenAlphaFill"></span>
           </div>
@@ -3088,6 +3090,8 @@ function render() {
     ? "Drag an arrow to slide the tool or a ring to turn it; the joints follow, and nothing moves until you press Move. Shift snaps to 10 mm or 5\u00b0."
     : "Drag rings to plan a pose; nothing moves until you press Move. Shift snaps to 5\u00b0. Drag elsewhere to turn the view.")
     : slow ? `Waiting for fresh status from the controller before ${tool ? "the gizmo unlocks" : "the rings unlock"}.`
+    : impActive ? "Cartesian impedance is active; press Exit Impedance or STOP to return to jogging."
+    : s && s.freedrive ? "Freedrive is active; guide the arm by hand or press Freedrive off to jog."
     : canJog ? `${tool ? "The gizmo unlocks" : "The rings unlock"} once the arm has settled.`
     : `Hold Enable to use ${tool ? "the gizmo" : "the rings"}.`);
 
