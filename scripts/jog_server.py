@@ -379,7 +379,17 @@ class Panel:
         except Exception:
             return None
         ok = ret in arm.OK_CODES and isinstance(value, (int, float)) and math.isfinite(value) and value > 0
-        return value * scale if ok else None
+        if not ok:
+            return None
+        # If the controller's float32 wire value rounded strictly above a clean decimal limit (e.g. 1.2 -> 1.20000005),
+        # step down 1 float32 ULP so round-tripped commands stay <= the controller's double ceiling while exact limits
+        # (e.g. 3000.0 mm/s^2) stay bit-exact.
+        clean = round(float(value), 5)
+        if value > clean and value - clean <= max(1e-6, abs(value) * 1e-6):
+            bits = struct.unpack(">I", struct.pack(">f", float(value)))[0]
+            if bits > 1:
+                value = struct.unpack(">f", struct.pack(">I", bits - 1))[0]
+        return value * scale
 
     def _joint_acc(self, speed):
         """Acceleration (deg/s^2) for a joint move at `speed` deg/s."""

@@ -1367,6 +1367,19 @@ class Runner:
                 c_end = st_end["commission"]
                 self.log("compliant.exit", reason=exit_reason, seconds=round(time.monotonic() - t0, 2),
                          tankEnergyJ=c_end["stage7_tank_energy_j"], alphaTank=c_end["stage7_alpha_tank"])
+            # Wait briefly for a live Stage 7 controller to complete its post-3->1 rolling-window settle
+            # in armed-hold before handing control back to a Retry/Fallback or subsequent move step.
+            if entered and panel.stage7_sim is None and panel.stage7_rpc is not None and self.request != "stop":
+                settle_deadline = time.monotonic() + 0.8
+                while time.monotonic() < settle_deadline:
+                    st_set = panel.stage7_status(include_catalog=False, force_poll=True)
+                    raw_c = (panel.stage7_rpc.last_extra.get("commission")
+                             if isinstance(panel.stage7_rpc.last_extra, dict) else None)
+                    if not st_set["commission"]["stage7_impedance_active"]:
+                        if not isinstance(raw_c, dict) or (
+                                raw_c.get("phase") == "armed-hold" and raw_c.get("settled") is True):
+                            break
+                    time.sleep(0.03)
 
     # -- steps the brain proposes ------------------------------------------------------------------------------------
     def _tool_cap(self, program):
