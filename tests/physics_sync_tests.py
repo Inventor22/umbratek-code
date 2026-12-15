@@ -4,6 +4,7 @@ viscous damping, reflected armature, 10x PMSM cogging on J3..J6), `tools/utra_si
 before-vs-after RMS torque error against live Session 8c + Session 9b datasets (when present on disk).
 
 Usage: brain/.venv/Scripts/python tests/physics_sync_tests.py
+Set UTRA_BRINGUP_DIR to override the parent directory of the Session 8c and 9b datasets.
 """
 import json
 import math
@@ -31,10 +32,15 @@ sys.path.insert(0, TOOLS)
 import arm as armcli  # noqa: E402
 import utra_sim  # noqa: E402
 
-S8C_DATASET = r"D:\utra-bringup\s8c-stage5-torque-id-2026-12-09\session8c-sweep-dataset.json"
-S9B_FRAMES = r"D:\utra-bringup\s9b-option-b2-handson-2026-12-09\s100-frames-handson-b2.jsonl"
-S9B_NATIVE = r"D:\utra-bringup\s9b-option-b2-handson-2026-12-09\native-status-handson-b2.jsonl"
-S9B_SUMMARY = r"D:\utra-bringup\s9b-option-b2-handson-2026-12-09\handson-b2-analytics-summary.json"
+BRINGUP_DIRS = (r"D:\Umbratek\bringup", r"D:\utra-bringup")
+BRINGUP_DIR = os.environ.get("UTRA_BRINGUP_DIR") or next(
+    (path for path in BRINGUP_DIRS if os.path.isdir(path)), BRINGUP_DIRS[0]
+)
+S8C_DATASET = os.path.join(BRINGUP_DIR, "s8c-stage5-torque-id-2026-12-09", "session8c-sweep-dataset.json")
+S9B_DIR = os.path.join(BRINGUP_DIR, "s9b-option-b2-handson-2026-12-09")
+S9B_FRAMES = os.path.join(S9B_DIR, "s100-frames-handson-b2.jsonl")
+S9B_NATIVE = os.path.join(S9B_DIR, "native-status-handson-b2.jsonl")
+S9B_SUMMARY = os.path.join(S9B_DIR, "handson-b2-analytics-summary.json")
 CAL_B2_JSON = (
     r"C:\Users\Dustin\.copilot\session-state\90e92194-8ef6-4a63-a894-73333c1883d5"
     r"\files\stage5-cutover-kit-r5\utra6-1000-calibrated-v1-b2.json"
