@@ -32,7 +32,7 @@ sys.path.insert(0, TOOLS)
 import arm as armcli  # noqa: E402
 import utra_sim  # noqa: E402
 
-BRINGUP_DIRS = (r"D:\Umbratek\bringup", r"D:\utra-bringup")
+BRINGUP_DIRS = (r"D:\Current\Umbratek\bringup", r"D:\Umbratek\bringup", r"D:\utra-bringup")
 BRINGUP_DIR = os.environ.get("UTRA_BRINGUP_DIR") or next(
     (path for path in BRINGUP_DIRS if os.path.isdir(path)), BRINGUP_DIRS[0]
 )
