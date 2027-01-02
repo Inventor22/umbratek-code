@@ -3,4 +3,8 @@
          base_class_type="hardware_interface::SystemInterface">
     <description>UTRA 6-1000 Stage 7 Ethernet status and discrete waypoint bridge.</description>
   </class>
+  <class name="utra_hardware/UtraMockSystem" type="utra_hardware::UtraMockSystem"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>Jazzy GenericSystem with orderly statistics shutdown. No Ethernet I/O.</description>
+  </class>
 </library>

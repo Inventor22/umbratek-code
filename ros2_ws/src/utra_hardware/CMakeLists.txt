@@ -27,7 +27,8 @@ target_link_libraries(utra_ethernet PUBLIC Threads::Threads)
 add_library(utra_system SHARED src/system.cpp src/trajectory_bridge.cpp src/trajectory.cpp)
 target_compile_options(utra_system PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(utra_system PRIVATE utra_ethernet ${typesupport}
-  hardware_interface::hardware_interface joint_limits::joint_limits pluginlib::pluginlib
+  hardware_interface::hardware_interface hardware_interface::mock_components
+  joint_limits::joint_limits pluginlib::pluginlib
   rclcpp::rclcpp rclcpp_action::rclcpp_action
   ${control_msgs_TARGETS} ${diagnostic_msgs_TARGETS} ${pal_statistics_LIBRARIES} ${std_srvs_TARGETS})
 pluginlib_export_plugin_description_file(hardware_interface utra_hardware.xml)

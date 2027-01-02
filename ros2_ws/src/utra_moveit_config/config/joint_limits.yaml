@@ -1,0 +1,17 @@
+default_velocity_scaling_factor: 0.25
+default_acceleration_scaling_factor: 0.25
+joint_limits:
+  joint1: &shoulder
+    has_velocity_limits: true
+    max_velocity: 1.466
+    has_acceleration_limits: true
+    max_acceleration: 0.523598
+  joint2: *shoulder
+  joint3:
+    <<: *shoulder
+    max_velocity: 1.998
+  joint4: &wrist
+    <<: *shoulder
+    max_velocity: 2.078
+  joint5: *wrist
+  joint6: *wrist

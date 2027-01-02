@@ -42,6 +42,6 @@ def test_hardware_selection():
     assert live.findtext("./ros2_control/hardware/param[@name='read_only']") == 'true'
     assert not live.findall(".//state_interface/param[@name='initial_value']")
     mock = robot(use_mock_hardware='true')
-    assert mock.findtext('./ros2_control/hardware/plugin') == 'mock_components/GenericSystem'
+    assert mock.findtext('./ros2_control/hardware/plugin') == 'utra_hardware/UtraMockSystem'
     assert not mock.findall('./ros2_control/hardware/param')
     assert len(mock.findall(".//state_interface/param[@name='initial_value']")) == 6

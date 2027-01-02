@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<robot name="utra6_1000">
+  <group name="manipulator">
+    <chain base_link="base_link" tip_link="tool0"/>
+  </group>
+  <group_state name="home" group="manipulator">
+    <joint name="joint1" value="-0.5929581597"/>
+    <joint name="joint2" value="0.6605896735"/>
+    <joint name="joint3" value="1.6112355956"/>
+    <joint name="joint4" value="0.9415178650"/>
+    <joint name="joint5" value="1.4918550547"/>
+    <joint name="joint6" value="-0.0248011286"/>
+  </group_state>
+  <group_state name="zero" group="manipulator">
+    <joint name="joint1" value="0"/>
+    <joint name="joint2" value="0"/>
+    <joint name="joint3" value="0"/>
+    <joint name="joint4" value="0"/>
+    <joint name="joint5" value="0"/>
+    <joint name="joint6" value="0"/>
+  </group_state>
+  <group_state name="compact_rest" group="manipulator">
+    <joint name="joint1" value="-0.6108652381980153"/>
+    <joint name="joint2" value="-0.08726646259971647"/>
+    <joint name="joint3" value="-1.6650441064025905"/>
+    <joint name="joint4" value="-1.5707963267948966"/>
+    <joint name="joint5" value="1.5707963267948966"/>
+    <joint name="joint6" value="2.3596851486963333"/>
+  </group_state>
+  <disable_collisions link1="world" link2="base_link" reason="Adjacent"/>
+  <disable_collisions link1="base_link" link2="cart" reason="Adjacent"/>
+  <disable_collisions link1="base_link" link2="link_1" reason="Adjacent"/>
+  <disable_collisions link1="link_1" link2="link_2" reason="Adjacent"/>
+  <disable_collisions link1="link_2" link2="link_3" reason="Adjacent"/>
+  <disable_collisions link1="link_3" link2="link_4" reason="Adjacent"/>
+  <disable_collisions link1="link_4" link2="link_5" reason="Adjacent"/>
+  <disable_collisions link1="link_5" link2="link_6" reason="Adjacent"/>
+  <disable_collisions link1="link_6" link2="flange" reason="Adjacent"/>
+  <disable_collisions link1="flange" link2="tool0" reason="Adjacent"/>
+</robot>

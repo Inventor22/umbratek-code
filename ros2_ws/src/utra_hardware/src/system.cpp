@@ -2,6 +2,7 @@
 
 #include <hardware_interface/introspection.hpp>
 #include <hardware_interface/system_interface.hpp>
+#include <mock_components/generic_system.hpp>
 #include <pal_statistics/pal_statistics_macros.hpp>
 #include <pluginlib/class_list_macros.hpp>
 
@@ -13,6 +14,46 @@ namespace utra_hardware
 using hardware_interface::CallbackReturn;
 using Result = hardware_interface::return_type;
 using State = rclcpp_lifecycle::State;
+
+// Jazzy's controller manager normally joins both publishers after their ROS
+// context is invalid. Join them after its pre-shutdown callback, never on a
+// hardware-only deactivate, cleanup or reload.
+class StatisticsShutdown
+{
+public:
+  void attach(const rclcpp::Node::SharedPtr &node)
+  {
+    context_ = node->get_node_base_interface()->get_context();
+    callback_ = context_->add_pre_shutdown_callback([] {
+      for (const auto *key : {hardware_interface::DEFAULT_REGISTRY_KEY, hardware_interface::CM_STATISTICS_KEY}) {
+        if (auto registry = pal_statistics::getRegistry(key)) registry->stopPublisherThread();
+      }
+    });
+  }
+
+  ~StatisticsShutdown()
+  {
+    if (context_) context_->remove_pre_shutdown_callback(callback_);
+  }
+
+private:
+  rclcpp::Context::SharedPtr context_;
+  rclcpp::PreShutdownCallbackHandle callback_;
+};
+
+class UtraMockSystem final : public mock_components::GenericSystem
+{
+public:
+  CallbackReturn on_init(const hardware_interface::HardwareComponentInterfaceParams &params) override
+  {
+    const auto result = GenericSystem::on_init(params);
+    if (result == CallbackReturn::SUCCESS && get_node()) shutdown_.attach(get_node());
+    return result;
+  }
+
+private:
+  StatisticsShutdown shutdown_;
+};
 
 class UtraSystemHardware final : public hardware_interface::SystemInterface
 {
@@ -64,21 +105,12 @@ public:
       return CallbackReturn::ERROR;
     }
     executor->add_node(bridge_);
-    // Jazzy starts these publishers before loading hardware, but normally joins them
-    // after the ROS context is invalid. Join them after the manager's pre-shutdown
-    // callback, never on a hardware-only deactivate, cleanup or reload.
-    context_ = bridge_->get_node_base_interface()->get_context();
-    shutdown_ = context_->add_pre_shutdown_callback([] {
-      for (const auto *key : {hardware_interface::DEFAULT_REGISTRY_KEY, hardware_interface::CM_STATISTICS_KEY}) {
-        if (auto registry = pal_statistics::getRegistry(key)) registry->stopPublisherThread();
-      }
-    });
+    shutdown_.attach(bridge_);
     return CallbackReturn::SUCCESS;
   }
 
   ~UtraSystemHardware() override
   {
-    if (context_) context_->remove_pre_shutdown_callback(shutdown_);
     if (bridge_) bridge_->deactivate();
   }
 
@@ -191,11 +223,11 @@ private:
 
   std::shared_ptr<Telemetry> telemetry_;
   std::shared_ptr<TrajectoryBridge> bridge_;
-  rclcpp::Context::SharedPtr context_;
-  rclcpp::PreShutdownCallbackHandle shutdown_;
+  StatisticsShutdown shutdown_;
   std::array<std::string, 6> position_, velocity_, effort_;
   Joints last_command_{};
 };
 }  // namespace utra_hardware
 
 PLUGINLIB_EXPORT_CLASS(utra_hardware::UtraSystemHardware, hardware_interface::SystemInterface)
+PLUGINLIB_EXPORT_CLASS(utra_hardware::UtraMockSystem, hardware_interface::SystemInterface)

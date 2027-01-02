@@ -1,0 +1,37 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Global Options:
+    Fixed Frame: world
+    Background Color: 38; 44; 51
+    Frame Rate: 60
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Floor
+      Enabled: true
+      Cell Size: 0.2
+      Plane Cell Count: 16
+      Offset: {X: 0, Y: 0, Z: -0.72994}
+    - Class: moveit_rviz_plugin/PlanningScene
+      Name: UTRA live scene (read only)
+      Enabled: true
+      Robot Description: robot_description
+      Planning Scene Topic: /monitored_planning_scene
+      Scene Robot:
+        Robot Alpha: 1
+      Value: true
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Target Frame: world
+      Distance: 2.9
+      Focal Point: {X: 0, Y: 0, Z: 0.1}
+      Pitch: 0.34
+      Yaw: 4.1
+Window Geometry:
+  Width: 1220
+  Height: 860

@@ -1,0 +1,5 @@
+# Static URDF collision geometry only. MoveIt skips updater names starting with "~".
+octomap_resolution: 0.05
+sensors: [static_scene]
+static_scene:
+  sensor_plugin: "~disabled"

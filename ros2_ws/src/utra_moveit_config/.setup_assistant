@@ -1,0 +1,7 @@
+moveit_setup_assistant_config:
+  urdf:
+    package: utra_description
+    relative_path: urdf/utra6_1000.urdf.xacro
+    xacro_args: "include_cart:=true use_mock_hardware:=true"
+  srdf:
+    relative_path: config/utra6_1000.srdf
