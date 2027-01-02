@@ -62,6 +62,7 @@ A planned move asks the brain, a separate process, for its path, and a learned s
 | [The jog panel](docs/jog-panel.md) | Steps and speeds, the redline, planning a pose, the tool gizmo, collision checks, STOP and the watchdogs |
 | [Programs, teaching and the cell](docs/programs.md) | Programs and runs, freedrive and touch-up, tools and grippers, frames, targets and patterns of slots, keep-out zones and the interlocks that open them, recovery (Retry, Fallback, safe home, calling the owner), planned and learned steps, the server's API |
 | [Controlling the arm from Python](docs/python.md) | `scripts/arm.py` and Umbratek's SDK |
+| [ROS 2 Jazzy bridge](docs/ros2-bridge.md) | Plan and execute offline in MoveIt 2, or view live read-only 100 Hz joint states in RViz2 |
 | [Troubleshooting](docs/troubleshooting.md) | No arm found, E-stop and servo errors, network clashes, a joint past its limit |
 | [What's where](docs/repo-layout.md) | Every folder and file in this repo |
 | [The brain](brain/README.md) | The stub brain and the twin, and how to try them |
