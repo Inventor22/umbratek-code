@@ -30,6 +30,7 @@ def _bringup(context, *, live):
         mapping[key] = ParameterValue(mapping[key], value_type=str)
 
     if live:
+        model.planning_scene_monitor['publish_planning_scene_hz'] = 100.0
         twin = get_package_share_path('utra_hardware') / 'launch/live_twin.launch.py'
         # Scope the twin's rviz:=false so it cannot turn off MoveIt's RViz.
         bringup = [GroupAction([IncludeLaunchDescription(
@@ -39,7 +40,7 @@ def _bringup(context, *, live):
         controllers = str(config / 'ros2_controllers.yaml')
         bringup = [
             Node(package='robot_state_publisher', executable='robot_state_publisher',
-                 parameters=[model.robot_description, {'publish_frequency': 100.0}]),
+                 parameters=[model.robot_description, {'publish_frequency': 200.0}]),
             Node(package='controller_manager', executable='ros2_control_node', output='screen',
                  parameters=[controllers]),
             Node(package='controller_manager', executable='spawner', output='screen',

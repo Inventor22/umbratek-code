@@ -5,7 +5,7 @@ Visualization Manager:
   Global Options:
     Background Color: 38; 44; 51
     Fixed Frame: world
-    Frame Rate: 60
+    Frame Rate: 100
   Displays:
     - Class: rviz_default_plugins/Grid
       Name: Floor

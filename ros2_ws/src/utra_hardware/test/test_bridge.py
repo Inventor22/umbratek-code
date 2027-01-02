@@ -15,13 +15,16 @@ import time
 
 from action_msgs.msg import GoalStatus
 from control_msgs.action import FollowJointTrajectory as Follow
-from controller_manager_msgs.srv import ListHardwareComponents, SetHardwareComponentState
+from controller_manager_msgs.srv import (ConfigureController, ListHardwareComponents, LoadController,
+                                         SetHardwareComponentState, SwitchController)
 from diagnostic_msgs.msg import DiagnosticArray
 from lifecycle_msgs.msg import State
 import pytest
+from rcl_interfaces.srv import SetParameters
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.duration import Duration
+from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 from std_srvs.srv import SetBool, Trigger
@@ -167,6 +170,19 @@ class Client:
         assert handle.accepted
         return handle
 
+    def claim_positions(self):
+        def set_parameter(node, key, value):
+            parameter = Parameter(key, value=value).to_parameter_msg()
+            reply = self.call(f'/{node}/set_parameters', SetParameters, parameters=[parameter])
+            assert reply.results[0].successful, reply.results[0].reason
+
+        set_parameter('controller_manager', 'probe.type', 'position_controllers/JointGroupPositionController')
+        assert self.call('/controller_manager/load_controller', LoadController, name='probe').ok
+        set_parameter('probe', 'joints', NAMES)
+        assert self.call('/controller_manager/configure_controller', ConfigureController, name='probe').ok
+        return self.call('/controller_manager/switch_controller', SwitchController,
+                         activate_controllers=['probe'], strictness=SwitchController.Request.STRICT)
+
 
 @contextmanager
 def lab(writable=False, config=False):
@@ -238,6 +254,7 @@ def test_plugin_reports_reconnect_and_read_only():
         for setting in ('collision', 'teach'):
             responses.append(ros.call(f'/utra/set_{setting}_sensitivity', SetSensitivity, level=0))
         assert all(not r.success and 'read_only' in r.message for r in responses)
+        assert not ros.claim_positions().ok
     assert peer.connections[502] == 0
 
 
@@ -275,7 +292,8 @@ def test_waypoints_services_cancel_and_deactivate():
         assert ros.result(goal.cancel_goal_async()).goals_canceling
         assert ros.result(goal.get_result_async()).status == GoalStatus.STATUS_CANCELED
         assert peer.commands[-3:] == [(0x25, b'\x03'), (0x25, b'\0'), STOP]
-        ros.wait(lambda: ros.status['motion_status'] == '2' and not peer.moving)
+        before = ros.status
+        ros.wait(lambda: ros.status is not before and ros.status['motion_status'] == '2' and not peer.moving)
         goal = ros.send([(1, start)])
         ros.wait(lambda: peer.moving)
         peer.error = 2

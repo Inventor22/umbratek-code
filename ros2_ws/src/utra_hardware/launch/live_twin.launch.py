@@ -22,8 +22,9 @@ def twin(context):
     robot = xacro.process_file(str(share / 'urdf/utra6_1000.urdf.xacro'), mappings=options)
     description = ParameterValue(robot.toxml(), value_type=str)
     return [
+        # This is a ceiling. A 10 ms gate discards every slightly early 100 Hz sample.
         Node(package='robot_state_publisher', executable='robot_state_publisher',
-             parameters=[{'robot_description': description, 'publish_frequency': 100.0}]),
+             parameters=[{'robot_description': description, 'publish_frequency': 200.0}]),
         Node(package='controller_manager', executable='ros2_control_node', output='screen',
              parameters=[{'update_rate': 100,
                           'joint_state_broadcaster.type': 'joint_state_broadcaster/JointStateBroadcaster'}]),

@@ -5,7 +5,7 @@ Visualization Manager:
   Global Options:
     Fixed Frame: world
     Background Color: 38; 44; 51
-    Frame Rate: 60
+    Frame Rate: 100
   Displays:
     - Class: rviz_default_plugins/Grid
       Name: Floor
@@ -13,13 +13,25 @@ Visualization Manager:
       Cell Size: 0.2
       Plane Cell Count: 16
       Offset: {X: 0, Y: 0, Z: -0.72994}
+    # The MoveIt scene monitor throttles state updates. Draw the joints from TF instead.
+    - Class: rviz_default_plugins/RobotModel
+      Name: Measured UTRA and cart
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Depth: 1
     - Class: moveit_rviz_plugin/PlanningScene
-      Name: UTRA live scene (read only)
+      Name: MoveIt scene (read only)
       Enabled: true
       Robot Description: robot_description
       Planning Scene Topic: /monitored_planning_scene
       Scene Robot:
-        Robot Alpha: 1
+        Show Robot Visual: false
+        Show Robot Collision: false
       Value: true
   Tools:
     - Class: rviz_default_plugins/MoveCamera

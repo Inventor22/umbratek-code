@@ -182,8 +182,8 @@ public:
     if (!sample.fresh()) {
       // Do not substitute zeros or expose invalid floats during a reconnect.
       if (Clock::now() - sample.received > std::chrono::seconds(1)) {
-        RCLCPP_ERROR(get_logger(), "Status lost for 1 s; deactivating UTRA: %s", sample.problem.c_str());
-        return Result::DEACTIVATE;
+        RCLCPP_ERROR(get_logger(), "Status lost for 1 s; stopping UTRA hardware: %s", sample.problem.c_str());
+        return Result::ERROR;
       }
       return Result::OK;
     }
