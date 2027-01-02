@@ -13,4 +13,10 @@ install(FILES src/moveit_planner.py "${spine}/brain_protocol.py" "${spine}/loopb
 install(FILES "${spine}/model/utra6_1000/utra6_1000_robot.urdf" "${spine}/model/utra6_1000/collision.json"
         DESTINATION ${node_dir}/model/utra6_1000)
 install(FILES "${spine}/model/cart/utra_cart.urdf" DESTINATION ${node_dir}/model/cart)
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(brain test/test_brain.py TIMEOUT 150
+    ENV ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST UTRA_TEST_BRAIN_PORT=18770)
+endif()
 ament_package()
