@@ -17,6 +17,8 @@ install(FILES "${spine}/model/cart/utra_cart.urdf" DESTINATION ${node_dir}/model
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(brain test/test_brain.py TIMEOUT 150
-    ENV ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST UTRA_TEST_BRAIN_PORT=18770)
+    ENV ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST UTRA_TEST_BRAIN_PORT=18770
+        UTRA_TEST_HOST=127.0.0.96 UTRA_TEST_HTTP_PORT=18765 UTRA_TEST_TWIN=0
+        UTRA_TEST_LOGS=${CMAKE_CURRENT_BINARY_DIR}/panel)
 endif()
 ament_package()

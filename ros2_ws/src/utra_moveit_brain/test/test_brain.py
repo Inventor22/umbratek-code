@@ -220,3 +220,27 @@ def test_joint_order_and_invalid_samples():
         trajectory.points[1].positions[0] = bad
         with pytest.raises(moveit_planner.NoPath):
             moveit_planner.waypoints(trajectory, start, goal, spine.LIMITS)
+
+
+def test_planned_program(brain):
+    # The rig supplies a loopback controller. Leave its stub off: use the launched MoveIt brain.
+    with closing(spine.Rig('moveit', brain=None, server_args=['--sim', '--no-three-download'])) as rig:
+        assert rig.enable()['ok']
+        spine.setup(rig)
+        spine.save(rig, spine.HOP)
+        spine.goto(rig, 'A')
+        status = rig.status()
+        assert status['simulated'] and status['brain']['brain'] == brain.known['brain']
+        before = rig.moves()
+        for mode in ('dry', 'run'):
+            started = rig.post('/api/run/start', {'name': spine.HOP['name'], 'mode': mode})
+            assert started['ok'], started
+            run = rig.run_state('done', 'faulted', 'stopped', timeout=40)['run']
+            assert run['state'] == 'done', run
+            events = rig.events()
+            plan, = [e for e in events if e['event'] == 'brain.plan']
+            assert plan['waypoints'] >= 3 and plan['note'].startswith('moveit2 OMPL')
+            sent = sum(e['event'] == 'move.sent' for e in events)
+            assert rig.moves() - before == sent == (0 if mode == 'dry' else plan['waypoints'] - 1)
+            print(f"{mode}: {plan['note']}, {sent} moves sent")
+        assert rig.sim_joints() == pytest.approx(spine.C_UP, abs=0.01)
