@@ -16,7 +16,7 @@ What each folder and file in this repo is.
 | `scripts/vendor/` | Not in git: [three.js](https://threejs.org) 0.186.1 (MIT), which draws the 3D view. The jog panel server downloads it the first time it runs and checks every file against SHA-256 hashes pinned in `jog_server.py`. |
 | `scripts/model/utra6_1000/`, `scripts/utra_model.py` | Umbratek's URDF and meshes for the UTRA 6-1000 (BSD 2-Clause, from [UmbraTek/ut_arm_ros](https://github.com/UmbraTek/ut_arm_ros)), collision capsules fitted to them, and the kinematics and collision checks the jog panel uses. |
 | `scripts/model/cart/` | The aluminium-extrusion cart the arm stands on, as a URDF in the arm's base frame, built from the SolidWorks assembly in [Inventor22/umbratek-cad](https://github.com/Inventor22/umbratek-cad) (see its `SOURCE.txt`). |
-| `ros2_ws/src/` | [ROS 2 Jazzy bridge](ros2-bridge.md): the arm and cart (`utra_description`), Ethernet reports and loopback command tests (`utra_hardware`), and offline planning and live observation (`utra_moveit_config`). |
+| `ros2_ws/src/` | [ROS 2 Jazzy bridge](ros2-bridge.md): the arm and cart (`utra_description`), Ethernet reports and loopback command tests (`utra_hardware`), offline planning and live observation (`utra_moveit_config`), and headless Brain v1 path proposals (`utra_moveit_brain`). |
 | `notebooks/0 UTRA Tests.ipynb` | SDK motion demos: joint point-to-point, linear, blended linear, arcs, servo. |
 | `arduino/Chess Gripper/` | Servo calibration sketch for the chess-piece gripper (servo on pin 9, alternates 25° and 120°). |
 | `tools/utra_sim.py` | A stand-in for the NTRO controller, for trying the jog panel and `arm.py` offline and for the tests; its control port plays a hand, a machine's signals, the E-stop and a gripper. |

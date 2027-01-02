@@ -26,6 +26,7 @@ The interface in code:
 | `scripts/safety.py` | The safety shell: checks a proposal whole, refuses it with every reason, or makes it a plan for the executor. |
 | `scripts/runner.py` | Planned and learned steps in programs: validation, runs, dry runs, STOP and pause. |
 | `brain/stub/stub_brain.py` | A stub brain speaking this interface: a simple planner and one scripted skill, standard library only. |
+| `ros2_ws/src/utra_moveit_brain/` | [Headless MoveIt 2](ros2-bridge.md#headless-moveit-brain-for-the-jog-panel-and-foreman): OMPL path proposals for planned moves, no learned skills. |
 | `tests/spine_tests.py` | The tests: the protocol, the shell, and the whole spine against the simulator with stub and buggy brains. |
 
 ## The link

@@ -1,4 +1,4 @@
-# UTRA 6-1000: ROS 2 Jazzy bridge, Phase 1
+# UTRA 6-1000: ROS 2 Jazzy bridge
 
 **Use the real arm for observation only.** Keep Box-OS at `stage7-r21` (`03d6a4da`).
 Do not enable the motors. Do not change the brakes, settings or firmware.
@@ -8,12 +8,14 @@ The ROS stop service is **not** an emergency stop.
 | --- | --- | --- |
 | `utra_description display.launch.py` | Joint State Publisher sliders | None. No network driver. |
 | `utra_moveit_config demo.launch.py` | `ros2_control` mock at `compact_rest` | MoveIt and the mock joint trajectory controller only |
+| `utra_moveit_brain moveit_brain.launch.py` | Joints, tool and zones in each [Brain v1](brain-interface.md) request | Path proposals only. No RViz, controller manager or driver. |
 | `utra_hardware live_twin.launch.py` | Box-OS status at 100 Hz | None by default |
 | `utra_moveit_config live_monitor.launch.py` | The same status and the MoveIt planning scene | Disabled |
 
 ## Install and build
 
-Use WSL2 Ubuntu 24.04. Use WSLg for RViz2. Run `wsl.exe -d Ubuntu` from the repository root in PowerShell.
+Use WSL2 Ubuntu 24.04. Only the graphical examples need WSLg. The panel and its integration test need the
+SDK submodule: run `git submodule update --init` from the repository root in PowerShell, then `wsl.exe -d Ubuntu`.
 
 1. Install the [official ROS 2 apt source for Ubuntu Noble](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html).
 2. Install the packages in Ubuntu.
@@ -22,7 +24,8 @@ Use WSL2 Ubuntu 24.04. Use WSLg for RViz2. Run `wsl.exe -d Ubuntu` from the repo
 sudo apt-get update
 sudo apt-get install ros-jazzy-desktop ros-jazzy-ros2-control ros-jazzy-ros2-controllers \
   ros-jazzy-moveit ros-jazzy-xacro ros-jazzy-joint-state-publisher-gui \
-  ros-jazzy-robot-state-publisher python3-colcon-common-extensions python3-rosdep build-essential cmake
+  ros-jazzy-robot-state-publisher python3-colcon-common-extensions python3-rosdep python3-numpy python3-scipy \
+  build-essential cmake
 ```
 
 3. Build as the normal user. Use Ubuntu's Python, not a virtual environment.
@@ -38,6 +41,47 @@ The build installs the STL files from `scripts/model` in the `utra_description` 
 Keep the repository layout when you build. The installed model does not need the source files.
 `link_6`, `flange` and `tool0` coincide for a zero tool offset. The cart includes the NTRO enclosure.
 The center of the floor collision box is at `z = -0.73494 m`.
+
+## Headless MoveIt brain for the Jog Panel and Foreman
+
+After building, run these lines in **three separate PowerShell windows** from the repository root.
+Leave Box-OS off. Stop the stub or any other brain on port 8770 first.
+
+```powershell
+wsl.exe -d Ubuntu -e bash -c 'cd ros2_ws && source install/setup.bash && exec ros2 launch utra_moveit_brain moveit_brain.launch.py'
+python tools\utra_sim.py
+python scripts\jog_server.py --sim --brain http://127.0.0.1:8770
+```
+
+`--sim` selects the panel's offline mode; it does **not** start the simulated controller. To prevent even a
+first-run three.js download, add `--no-three-download` (the 3D view then needs the cached files).
+Open [the Jog Panel](http://127.0.0.1:8765). Check [status](http://127.0.0.1:8765/api/status):
+`simulated` and `brain.ok` should be true and `brain.brain` should read `moveit2-jazzy 1`.
+
+In **Program**, add a **Planned move** to a taught target. **Dry run** checks a fresh proposal without sending
+motion. **Run** on the enabled simulator asks again from the measured joints. Look for `moveit2 OMPL` in
+the run log. Dragging the shadow arm and pressing **Move** still requests a direct joint move, not a detour.
+
+**Foreman** is a separate app. Run `python -m foreman` in its own environment. Use a simulated Jog Panel
+configured with the same brain URL; if Foreman launches the panel, use that panel instead of starting a second
+one. Foreman uses the [Program API](programs.md), not port 8770. A step such as
+`{"type":"move","kind":"planned","target":"C"}` takes the same route from either client.
+This brain advertises no learned skills.
+
+The launch runs `robot_state_publisher`, `move_group` with trajectory execution disabled, and
+`utra_moveit_brain_node`. ROS discovery is local, on a separate domain (`domain_id:=91` by default).
+Keep other MoveIt instances out of that domain. The HTTP server accepts loopback only, rejects browser
+`Origin` headers, and defaults to `host:=127.0.0.1 port:=8770` (`--host` and `--port` on the node).
+If you change the port, change `--brain` to match. Use **Ctrl+C** in each window to quit.
+
+On each request the brain replaces its oriented boxes and the tool attached to `link_6`. A zone omitted
+because its interlocks hold is removed even when the cell revision hasn't changed. A dry run assumes
+interlocks will hold. The boxes include the requested margin plus 5 mm per face (normally 15 mm total).
+OMPL's RRTConnect plans between the supplied joint configurations. The brain checks shortcuts with the
+panel's continuous capsule model and returns at most 64 waypoints, never timed controller commands.
+The spine independently checks the entire path, freshness and interlocks, limits speed and supervises
+each segment. A refusal or timeout never falls back to a direct move. Rebuild after changes to the shared
+protocol, model or collision data: the ROS package installs its own copies.
 
 ## PowerShell shortcuts
 
@@ -98,6 +142,8 @@ The demo uses static geometry. It does not use object recognition.
 ## Test without the arm
 
 Stop other local simulators first. The test peer must bind `127.0.0.1` ports `502`, `30002` and `30003`.
+The brain test launches its own panel and planner on `127.0.0.1:18765` and `127.0.0.1:18770`,
+with a separate simulated controller on `127.0.0.96`.
 Run these commands in `ros2_ws` after the build:
 
 ```bash
@@ -107,6 +153,8 @@ colcon test-result --verbose
 
 The offline test moves joint 1 from -35 to -30 degrees. It checks the MoveIt result, the controller result,
 the measured mock pose and the path against the arm, cart and floor.
+The brain test checks the HTTP contract, a rotated post that blocks the direct move, the spine's acceptance
+of the detour, the direct path after the guard opens, tool removal, and a real program's dry and simulated runs.
 
 The live launcher and the driver reject `read_only:=false` unless `robot_ip:=127.0.0.1`.
 Only the loopback command transport can open TCP `502`. Use it only with the test peer.

@@ -17,8 +17,11 @@ the stub, D50 to D56 for the twin, D90 to D92 for its viewer and its cadence.
 
 ## Stub brain (`brain/stub/`)
 
-`stub_brain.py` is a stand-in brain that speaks the interface, so planned and learned steps run end to end before the
-real brain exists. It's standard-library Python (3.8 or later) and needs no environment of its own: it imports the
+For planned moves only, [headless MoveIt 2](../docs/ros2-bridge.md#headless-moveit-brain-for-the-jog-panel-and-foreman)
+can serve the same endpoint instead of the stub. Run only one brain per port.
+
+`stub_brain.py` is a stand-in brain for testing planned and learned steps end to end.
+It's standard-library Python (3.8 or later) and needs no environment of its own: it imports the
 spine's protocol, arm model and planner from `scripts/`.
 
 ```
