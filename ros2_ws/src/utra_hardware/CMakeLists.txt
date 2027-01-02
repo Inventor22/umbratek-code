@@ -1,0 +1,45 @@
+cmake_minimum_required(VERSION 3.18)
+project(utra_hardware)
+find_package(ament_cmake REQUIRED)
+find_package(Threads REQUIRED)
+find_package(control_msgs REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
+find_package(hardware_interface REQUIRED)
+find_package(joint_limits REQUIRED)
+find_package(pal_statistics REQUIRED)
+find_package(pluginlib REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(rclcpp_action REQUIRED)
+find_package(rosidl_default_generators REQUIRED)
+find_package(std_srvs REQUIRED)
+
+rosidl_generate_interfaces(${PROJECT_NAME} "srv/SetSensitivity.srv")
+rosidl_get_typesupport_target(typesupport ${PROJECT_NAME} rosidl_typesupport_cpp)
+ament_export_dependencies(rosidl_default_runtime)
+
+add_library(utra_ethernet STATIC src/protocol.cpp src/ethernet.cpp)
+set_target_properties(utra_ethernet PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(utra_ethernet PUBLIC src)
+target_compile_features(utra_ethernet PUBLIC cxx_std_20)
+target_compile_options(utra_ethernet PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(utra_ethernet PUBLIC Threads::Threads)
+
+add_library(utra_system SHARED src/system.cpp src/trajectory_bridge.cpp src/trajectory.cpp)
+target_compile_options(utra_system PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(utra_system PRIVATE utra_ethernet ${typesupport}
+  hardware_interface::hardware_interface hardware_interface::mock_components
+  joint_limits::joint_limits pluginlib::pluginlib
+  rclcpp::rclcpp rclcpp_action::rclcpp_action
+  ${control_msgs_TARGETS} ${diagnostic_msgs_TARGETS} ${pal_statistics_LIBRARIES} ${std_srvs_TARGETS})
+pluginlib_export_plugin_description_file(hardware_interface utra_hardware.xml)
+install(TARGETS utra_system LIBRARY DESTINATION lib)
+install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_gtest(test_protocol test/test_protocol.cpp)
+  target_link_libraries(test_protocol utra_ethernet)
+  ament_add_pytest_test(bridge test/test_bridge.py TIMEOUT 120)
+endif()
+ament_package()

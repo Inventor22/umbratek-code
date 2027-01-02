@@ -1,2 +1,5 @@
 # Captured data is stored byte for byte, exactly as the capture tools wrote it.
 data/captures/** -text
+
+# Colcon builds the Windows checkout in Linux.
+ros2_ws/src/** text eol=lf

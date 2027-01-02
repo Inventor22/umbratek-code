@@ -1,0 +1,38 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Global Options:
+    Background Color: 38; 44; 51
+    Fixed Frame: world
+    Frame Rate: 100
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Floor
+      Enabled: true
+      Cell Size: 0.2
+      Plane Cell Count: 16
+      Offset: {X: 0, Y: 0, Z: -0.72994}
+    - Class: rviz_default_plugins/RobotModel
+      Name: UTRA 6-1000
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Depth: 1
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 2.9
+      Focal Point: {X: 0, Y: 0, Z: 0.1}
+      Pitch: 0.34
+      Yaw: 4.1
+Window Geometry:
+  Width: 1220
+  Height: 860

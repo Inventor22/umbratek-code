@@ -1,0 +1,5 @@
+# Collision: 0..5. Teach: 0 or 80..115 percent.
+uint8 level
+---
+bool success
+string message
