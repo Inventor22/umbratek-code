@@ -37,6 +37,11 @@ Bytes packet(Opcode op, std::span<const uint8_t> payload)
 }
 }  // namespace
 
+InvalidScan::InvalidScan(uint8_t code)
+: std::runtime_error("non-finite status, err_code=" + std::to_string(code)), err_code(code)
+{
+}
+
 Status decode_status(std::span<const uint8_t> frame)
 {
   const auto *p = frame.data();
@@ -48,9 +53,7 @@ Status decode_status(std::span<const uint8_t> frame)
   for (auto *group : {&s.q, &s.tcp, &s.tau}) {
     for (double &value : *group) {
       value = std::bit_cast<float>(le32(p));
-      if (!std::isfinite(value)) {
-        throw std::runtime_error("non-finite status, err_code=" + std::to_string(s.err_code));
-      }
+      if (!std::isfinite(value)) throw InvalidScan(s.err_code);
       p += 4;
     }
   }

@@ -1,8 +1,10 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace utra_hardware
@@ -28,6 +30,12 @@ struct Config
 {
   std::array<float, 19> values{};
   uint8_t collision{}, teach{};
+};
+
+struct InvalidScan : std::runtime_error
+{
+  explicit InvalidScan(uint8_t code);
+  uint8_t err_code;
 };
 
 Status decode_status(std::span<const uint8_t> frame);

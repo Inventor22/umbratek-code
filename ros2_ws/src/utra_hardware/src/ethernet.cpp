@@ -145,7 +145,18 @@ void Telemetry::monitor(std::stop_token stop, bool config)
           reports_.config_problem.clear();
           continue;
         }
-        const auto status = decode_status(frame);
+        Status status;
+        try {
+          status = decode_status(frame);
+        } catch (const InvalidScan &bad) {
+          // The header and frame boundary are valid. Keep the fault code, not the floats.
+          std::lock_guard lock(mutex_);
+          auto &s = reports_.sample;
+          s.problem = bad.what();
+          s.status.err_code = bad.err_code;
+          ++s.faults;
+          continue;
+        }
         const auto now = Clock::now();
         std::lock_guard lock(mutex_);
         auto &s = reports_.sample;

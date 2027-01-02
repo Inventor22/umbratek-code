@@ -27,6 +27,7 @@ from rclpy.duration import Duration
 from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
+from std_msgs.msg import Float64MultiArray
 from std_srvs.srv import SetBool, Trigger
 from trajectory_msgs.msg import JointTrajectoryPoint
 from utra_hardware.srv import SetSensitivity
@@ -242,7 +243,7 @@ def test_plugin_reports_reconnect_and_read_only():
         peer.cut = True
         ros.wait(lambda: peer.connections[30002] >= 2)
         peer.bad_scan = True
-        ros.wait(lambda: ros.level == b'\x03')
+        ros.wait(lambda: ros.level == b'\x03' and ros.status['err_code'] == '40')
         peer.q = [-0.1] * 6
         peer.bad_scan = False
         ros.wait(lambda: ros.joints[-1].position[0] < 0 and ros.level == b'\0')
@@ -256,6 +257,18 @@ def test_plugin_reports_reconnect_and_read_only():
         assert all(not r.success and 'read_only' in r.message for r in responses)
         assert not ros.claim_positions().ok
     assert peer.connections[502] == 0
+
+
+def test_one_discrete_position_claim_and_shutdown_stop():
+    with lab(writable=True) as (peer, ros):
+        assert ros.claim_positions().ok
+        command = ros.node.create_publisher(Float64MultiArray, '/probe/commands', 1)
+        ros.wait(lambda: command.get_subscription_count() > 0)
+        assert not peer.commands
+        command.publish(Float64MultiArray(data=[0.025] * 6))
+        ros.wait(lambda: list(ros.joints[-1].position) == pytest.approx([0.025] * 6))
+        assert peer.commands[0][0] == 0x38
+    assert peer.commands[1:] == [STOP]
 
 
 def test_waypoints_services_cancel_and_deactivate():
