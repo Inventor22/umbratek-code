@@ -49,7 +49,7 @@ def plan_limits(limits):
         if low > high:
             raise bp.ProtocolError('joint minimum exceeds maximum')
         bounds.append((low, high))
-    maximum = bp.integer(limits.get('maxWaypoints'), 'limits.maxWaypoints', low=2)
+    maximum = bp.integer(limits.get('maxWaypoints', bp.MAX_PLAN_WAYPOINTS), 'limits.maxWaypoints', low=2)
     return bounds, min(maximum, bp.MAX_PLAN_WAYPOINTS)
 
 

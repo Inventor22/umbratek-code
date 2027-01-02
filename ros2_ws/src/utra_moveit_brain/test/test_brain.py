@@ -93,9 +93,7 @@ def scene(node):
 
 
 def fields():
-    state = {'seq': 123, 'joints': spine.A, 'ageS': 0.01,
-             'tool': spine.kin.matrix_to_pose(spine.KIN.tool_pose(spine.A, spine.TOOL), 4)}
-    return dict(state=state, world=spine.world(), goal={'joints': spine.C_UP}, limits=runner.brain_limits(), timeoutS=10)
+    return {k: v for k, v in spine.plan_request(seq=123).items() if k not in ('v', 'type', 'id')}
 
 
 def test_planning_only(observer):
@@ -157,7 +155,7 @@ def test_guard_and_tool_replacement(brain, observer):
     _, detour = brain.ask('plan', request)
     assert detour['ok'], detour
     path = detour['path']
-    assert 3 <= len(path) <= request['limits']['maxWaypoints']
+    assert 3 <= len(path) <= bp.MAX_PLAN_WAYPOINTS
     assert path[0] == spine.A and path[-1] == spine.C_UP
     assert detour['note'] == f'moveit2 OMPL, {len(path) - 1} segments'
     assert len(checked(path, True).segments) == len(path) - 1
@@ -189,7 +187,8 @@ def test_guard_and_tool_replacement(brain, observer):
     world['tool']['capsules'].clear()
     _, bare = brain.ask('plan', request)
     assert bare['ok'] and bare['path'] == direct
-    assert not scene(observer).robot_state.attached_collision_objects
+    snapshot = scene(observer)
+    assert not snapshot.robot_state.attached_collision_objects and not snapshot.world.collision_objects
 
 
 def test_no_unsafe_fallback(brain):
