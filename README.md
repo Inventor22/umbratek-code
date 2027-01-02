@@ -48,6 +48,16 @@ Hold for freedrive, guide the arm by hand, and press Record here at each pose: i
 
 A planned move asks the brain, a separate process, for its path, and a learned skill for its next short burst of motion. The jog server checks every answer, whole, before anything moves (joint limits, collisions with the arm, its cart, the floor, the tool and the keep-out zones, and that the arm is still where the brain was told it was), refuses it with its reasons if any part fails, and caps its speed. The stub brain (`python brain/stub/stub_brain.py`, standard library only) is the example: it plans straight there or up and over what's in the way, and has one scripted skill. More in [the brain interface](docs/brain-interface.md) and [the brain's README](brain/README.md).
 
+For **headless MoveIt 2** instead of the stub, [build the Jazzy workspace in WSL2](docs/ros2-bridge.md#install-and-build), then run each line in a separate PowerShell window from the repository root:
+
+```powershell
+wsl.exe -d Ubuntu -e bash -c 'cd ros2_ws && source install/setup.bash && exec ros2 launch utra_moveit_brain moveit_brain.launch.py'
+python tools\utra_sim.py
+python scripts\jog_server.py --sim --brain http://127.0.0.1:8770
+```
+
+Use **Program** > **Planned move** in the [Jog Panel](http://127.0.0.1:8765), or the same step through Foreman (`python -m foreman` in its separate installation). **Dry run** and **Run** both ask MoveIt for a path around the cell's keep-outs. MoveIt never executes it and offers no learned skills. See [setup and connection checks](docs/ros2-bridge.md#headless-moveit-brain-for-the-jog-panel-and-foreman).
+
 ## Safety
 
 - Keep the E-stop within reach whenever the motors are enabled.
@@ -62,7 +72,7 @@ A planned move asks the brain, a separate process, for its path, and a learned s
 | [The jog panel](docs/jog-panel.md) | Steps and speeds, the redline, planning a pose, the tool gizmo, collision checks, STOP and the watchdogs |
 | [Programs, teaching and the cell](docs/programs.md) | Programs and runs, freedrive and touch-up, tools and grippers, frames, targets and patterns of slots, keep-out zones and the interlocks that open them, recovery (Retry, Fallback, safe home, calling the owner), planned and learned steps, the server's API |
 | [Controlling the arm from Python](docs/python.md) | `scripts/arm.py` and Umbratek's SDK |
-| [ROS 2 Jazzy bridge](docs/ros2-bridge.md) | Plan and execute offline in MoveIt 2, or view live read-only 100 Hz joint states in RViz2 |
+| [ROS 2 Jazzy bridge](docs/ros2-bridge.md) | Headless MoveIt 2 brain, offline mock execution, or live read-only 100 Hz joint states in RViz2 |
 | [Troubleshooting](docs/troubleshooting.md) | No arm found, E-stop and servo errors, network clashes, a joint past its limit |
 | [What's where](docs/repo-layout.md) | Every folder and file in this repo |
 | [The brain](brain/README.md) | The stub brain and the twin, and how to try them |
