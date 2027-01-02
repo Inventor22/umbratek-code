@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>utra_hardware</name>
+  <version>0.1.0</version>
+  <description>UTRA Stage 7 Ethernet reports and discrete waypoint bridge.</description>
+  <maintainer email="Inventor22@users.noreply.github.com">Inventor22</maintainer>
+  <license>All rights reserved</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.18)
+project(utra_hardware)
+find_package(ament_cmake REQUIRED)
+find_package(Threads REQUIRED)
+
+add_library(utra_ethernet STATIC src/protocol.cpp src/ethernet.cpp)
+set_target_properties(utra_ethernet PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(utra_ethernet PUBLIC src)
+target_compile_features(utra_ethernet PUBLIC cxx_std_20)
+target_compile_options(utra_ethernet PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(utra_ethernet PUBLIC Threads::Threads)
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_protocol test/test_protocol.cpp)
+  target_link_libraries(test_protocol utra_ethernet)
+endif()
+ament_package()
