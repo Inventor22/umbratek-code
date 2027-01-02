@@ -1,0 +1,58 @@
+<?xml version="1.0"?>
+<!-- Arm geometry: Umbratek (BSD-2-Clause), see meshes/utra6_1000/LICENSE. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="utra6_1000">
+  <xacro:arg name="include_cart" default="true"/>
+  <xacro:arg name="use_mock_hardware" default="false"/>
+  <xacro:arg name="read_only" default="true"/>
+  <xacro:arg name="robot_ip" default="192.168.1.43"/>
+  <xacro:arg name="read_config" default="false"/>
+  <xacro:include filename="utra6_1000.ros2_control.xacro"/>
+
+  <material name="Silver"><color rgba="0.7 0.7 0.7 1"/></material>
+  <xacro:macro name="body" params="name mesh">
+    <link name="${name}">
+      <visual>
+        <geometry><mesh filename="package://utra_description/meshes/utra6_1000/${mesh}.STL"/></geometry>
+        <material name="Silver"/>
+      </visual>
+      <collision>
+        <geometry><mesh filename="package://utra_description/meshes/utra6_1000/${mesh}.STL"/></geometry>
+      </collision>
+    </link>
+  </xacro:macro>
+  <xacro:macro name="axis_joint" params="n parent xyz axis range_deg speed effort roll:=0">
+    <joint name="joint${n}" type="revolute">
+      <origin xyz="${xyz}" rpy="${roll} 0 0"/>
+      <parent link="${parent}"/>
+      <child link="link_${n}"/>
+      <axis xyz="${axis}"/>
+      <limit lower="${-radians(range_deg)}" upper="${radians(range_deg)}"
+             velocity="${speed}" effort="${effort}"/>
+    </joint>
+    <xacro:body name="link_${n}" mesh="link${n}"/>
+  </xacro:macro>
+
+  <link name="world"/>
+  <joint name="world_joint" type="fixed"><parent link="world"/><child link="base_link"/></joint>
+  <xacro:body name="base_link" mesh="base"/>
+  <!-- Stage 7 commissioning bounds are inside the factory mechanical stops. -->
+  <xacro:axis_joint n="1" parent="base_link" xyz="0 0 0" axis="0 0 1" range_deg="355" speed="1.466" effort="120"/>
+  <xacro:axis_joint n="2" parent="link_1" xyz="0 0 0.1175" axis="0 -1 0" range_deg="145" speed="1.466" effort="120"/>
+  <xacro:axis_joint n="3" parent="link_2" xyz="0 0 0.463" axis="0 1 0" range_deg="148" speed="1.998" effort="100"/>
+  <xacro:axis_joint n="4" parent="link_3" xyz="0 0 0.4325" axis="0 -1 0" range_deg="355" speed="2.078" effort="100"/>
+  <xacro:axis_joint n="5" parent="link_4" xyz="0 -0.1405 0.1045" axis="0 0 1" range_deg="175" speed="2.078" effort="100"/>
+  <xacro:axis_joint n="6" parent="link_5" xyz="0 -0.0745 0" roll="1.57079632679" axis="0 0 1" range_deg="354" speed="2.078" effort="100"/>
+
+  <!-- link_6 already ends at the flange face. tool0 is the zero-offset TCP. -->
+  <link name="flange"/>
+  <joint name="flange_joint" type="fixed"><parent link="link_6"/><child link="flange"/></joint>
+  <link name="tool0"/>
+  <joint name="tool0_joint" type="fixed"><parent link="flange"/><child link="tool0"/></joint>
+  <xacro:if value="$(arg include_cart)">
+    <xacro:include filename="$(find utra_description)/urdf/utra_cart.urdf"/>
+    <joint name="cart_joint" type="fixed"><parent link="base_link"/><child link="cart"/></joint>
+  </xacro:if>
+
+  <xacro:utra_control mock="$(arg use_mock_hardware)" read_only="$(arg read_only)"
+                      robot_ip="$(arg robot_ip)" read_config="$(arg read_config)"/>
+</robot>

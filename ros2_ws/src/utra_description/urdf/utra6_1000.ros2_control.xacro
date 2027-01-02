@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:macro name="utra_control" params="mock read_only robot_ip read_config">
+    <ros2_control name="UtraSystem" type="system">
+      <hardware>
+        <xacro:if value="${mock}">
+          <plugin>mock_components/GenericSystem</plugin>
+        </xacro:if>
+        <xacro:unless value="${mock}">
+          <plugin>utra_hardware/UtraSystemHardware</plugin>
+          <param name="read_only">${str(read_only).lower()}</param>
+          <param name="robot_ip">${robot_ip}</param>
+          <param name="read_config">${str(read_config).lower()}</param>
+        </xacro:unless>
+      </hardware>
+      <xacro:macro name="controlled_joint" params="n rest_deg">
+        <joint name="joint${n}">
+          <command_interface name="position"/>
+          <state_interface name="position">
+            <xacro:if value="${mock}"><param name="initial_value">${radians(rest_deg)}</param></xacro:if>
+          </state_interface>
+          <state_interface name="velocity"/>
+          <state_interface name="effort"/>
+        </joint>
+      </xacro:macro>
+      <xacro:controlled_joint n="1" rest_deg="-35"/>
+      <xacro:controlled_joint n="2" rest_deg="-5"/>
+      <xacro:controlled_joint n="3" rest_deg="-95.4"/>
+      <xacro:controlled_joint n="4" rest_deg="-90"/>
+      <xacro:controlled_joint n="5" rest_deg="90"/>
+      <xacro:controlled_joint n="6" rest_deg="135.2"/>
+    </ros2_control>
+  </xacro:macro>
+</robot>

@@ -142,3 +142,8 @@ cell/
 
 # Frames the twin's snapshot command writes by default (python -m brain.twin snapshot)
 twin-frames/
+
+# ROS 2 colcon workspace
+/ros2_ws/build/
+/ros2_ws/install/
+/ros2_ws/log/
